@@ -1,0 +1,38 @@
+#!/bin/sh
+# Host-side protocol smoke: run the compositor with the in-memory display
+# backend and drive it with the test client.
+set -eu
+
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+build=${WAYLAND_HOST_BUILD:-$root/build-host}
+cxx=${CXX:-clang++}
+
+mkdir -p "$build"
+
+"$cxx" -std=c++20 -DWAYLAND_HOST_TEST -I"$root/src" -O1 -g \
+    "$root/src/compositor.cpp" -o "$build/compositor"
+"$cxx" -std=c++20 -I"$root/src" -O1 -g \
+    "$root/src/client.cpp" -o "$build/client"
+
+socket=$build/wayland-0
+
+rm -f "$socket"
+
+"$build/compositor" "$socket" >"$build/compositor.log" 2>&1 &
+pid=$!
+
+trap 'kill "$pid" 2>/dev/null || true' EXIT
+
+for _ in $(seq 1 100); do
+    [ -S "$socket" ] && break
+    sleep 0.05
+done
+
+"$build/client" "$socket" >"$build/client.log" 2>&1
+
+wait "$pid"
+
+grep -q "CLIENT_OK" "$build/client.log"
+grep -q "presented 64x64" "$build/compositor.log"
+
+echo "waylandd host smoke: PASS"
