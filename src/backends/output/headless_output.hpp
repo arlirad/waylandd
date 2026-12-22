@@ -8,6 +8,11 @@ namespace backend {
     class headless_output final : public platform::output {
         public:
         bool start(platform::display_mode& mode) override;
+
+        platform::display_mode mode() const override {
+            return platform::display_mode{640, 480, 640 * 4, 1};
+        }
+
         bool present(const platform::frame_view& frame) override;
         void stop() override;
 
