@@ -36,14 +36,14 @@ mkdir -p "$build/root/bin" "$build/root/sbin" "$build/root/lib" "$build/root/tmp
     "$build/output"
 
 ASTIA_SYSROOT="$sysroot" ASTIA_CRT0="$crt0" WAYLAND_BUILD="$build/output" \
-    "$root/userspace/wayland-compositor/build.sh"
+    "$root/build.sh"
 
 common="--target=$target -ffreestanding -fno-builtin -fno-pic -fno-pie \
     -fno-stack-protector -fno-asynchronous-unwind-tables -mno-red-zone"
 # shellcheck disable=SC2086
 $clang $common -nostdinc -isystem "$resource/include" \
     -isystem "$sysroot/lib/include" -isystem "$sysroot/include" \
-    -c "$root/userspace/wayland-compositor/tests/runner.c" -o "$build/runner.o"
+    -c "$root/tests/runner.c" -o "$build/runner.o"
 # shellcheck disable=SC2086
 $clang $common -nostdlib -nostartfiles -nodefaultlibs -static -Wl,-no-pie \
     -Wl,-e,_start -Wl,-Ttext-segment=0x40000000 -o "$build/runner" \
