@@ -51,8 +51,12 @@ int main() {
 
     const int compositor = fork();
     if (compositor == 0) {
+#ifdef WAYLAND_INJECT_KEY
         char* arguments[] = {(char*) "waylandd", (char*) "--inject-key",
                              (char*) socket_path, NULL};
+#else
+        char* arguments[] = {(char*) "waylandd", (char*) socket_path, NULL};
+#endif
 
         execve("/bin/waylandd", arguments, environment);
         _exit(127);
