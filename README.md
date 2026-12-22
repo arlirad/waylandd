@@ -21,10 +21,12 @@ scanout buffer and flipping it at vertical blank. The compositor takes display
 master ownership for its lifetime, so the kernel console is suspended while it
 runs.
 
-Not implemented yet: pointer/touch input, real input-device sources, popups,
-subsurfaces, buffer transforms and scaling, dmabuf import/export, alpha
-blending, and multiple outputs. The smoke test injects one key event through a
-compositor test hook because the bring-up image has no input device yet.
+Keyboard input comes from Astia's `/dev/input/event0` when it exists; the
+`--inject-key` smoke hook keeps the QEMU test deterministic.
+
+Not implemented yet: pointer/touch input, popups, subsurfaces, buffer
+transforms and scaling, dmabuf import/export, alpha blending, and multiple
+outputs.
 
 ## Layout
 

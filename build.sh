@@ -63,6 +63,7 @@ for source in \
     "$root/src/core/display.cpp" \
     "$root/src/platform/unix.cpp" \
     "$root/src/backends/output/gfx_output.cpp" \
+    "$root/src/backends/input/astia_input.cpp" \
     "$root/src/backends/input/fake_input.cpp" \
     "$root/src/app/main.cpp"; do
     object=$out/obj/$(basename "$source" .cpp).o
