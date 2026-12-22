@@ -26,6 +26,22 @@ subsurfaces, buffer transforms and scaling, dmabuf import/export, alpha
 blending, and multiple outputs. The smoke test injects one key event through a
 compositor test hook because the bring-up image has no input device yet.
 
+## Layout
+
+```
+src/
+  core/       Wayland protocol and compositor state; no OS headers
+  platform/   OS seams: unix socket, shared memory, poll, and the
+              abstract output/input interfaces
+  backends/   output implementations (gfx for Astia, headless for tests)
+              and the fake input used by the smoke hook
+  app/        wiring and command line
+tests/        the test client and the host/QEMU smokes
+```
+
+The dependency rule is one-way: `core` includes only `platform` interfaces,
+`backends` implement them, and `app` chooses which backend to construct.
+
 ## Building
 
 `build.sh` compiles the compositor and the smoke-test client against an Astia

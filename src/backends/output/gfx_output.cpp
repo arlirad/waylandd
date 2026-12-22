@@ -1,0 +1,141 @@
+#include "backends/output/gfx_output.hpp"
+
+#include <astia/api/gfx.h>
+
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+namespace backend {
+    gfx_output::~gfx_output() {
+        stop();
+    }
+
+    bool gfx_output::start(platform::display_mode& mode) {
+        _fd = open("/dev/gfx", O_RDWR);
+        if (_fd < 0) {
+            printf("compositor: /dev/gfx unavailable\n");
+
+            return false;
+        }
+
+        gfx_info hardware{};
+
+        if (ioctl(_fd, GFX_IOCTL_GET_INFO, &hardware) < 0 ||
+            ioctl(_fd, GFX_IOCTL_TAKE_MASTER) < 0) {
+            printf("compositor: gfx master failed\n");
+
+            return false;
+        }
+
+        gfx_alloc allocation{};
+
+        allocation.desc.width  = hardware.width;
+        allocation.desc.height = hardware.height;
+        allocation.desc.pitch  = hardware.pitch;
+        allocation.desc.format = hardware.format;
+        allocation.desc.usage  = GFX_USAGE_CPU_WRITE | GFX_USAGE_SCANOUT;
+
+        if (ioctl(_fd, GFX_IOCTL_ALLOC_BUFFER, &allocation) < 0) {
+            printf("compositor: buffer allocation failed\n");
+
+            return false;
+        }
+
+        gfx_scanout_desc scanout{};
+
+        scanout.buffer.handle  = allocation.info.handle;
+        scanout.width          = hardware.width;
+        scanout.visible_height = hardware.height;
+        scanout.pitch          = hardware.pitch;
+        scanout.format         = hardware.format;
+
+        if (ioctl(_fd, GFX_IOCTL_CREATE_SCANOUT, &scanout) < 0) {
+            printf("compositor: scanout failed\n");
+
+            return false;
+        }
+
+        _buffer_handle = allocation.info.handle;
+        _mapping_size  = allocation.info.size;
+        _mapping =
+            mmap(nullptr, _mapping_size, PROT_READ | PROT_WRITE, MAP_SHARED, _fd, 0);
+
+        if (_mapping == MAP_FAILED) {
+            _mapping = nullptr;
+
+            printf("compositor: gfx mmap failed\n");
+
+            return false;
+        }
+
+        _mode = platform::display_mode{hardware.width, hardware.height, hardware.pitch,
+                                       hardware.format};
+
+        mode = _mode;
+
+        printf("compositor: display %ux%u\n", _mode.width, _mode.height);
+
+        return true;
+    }
+
+    bool gfx_output::present(const platform::frame_view& frame) {
+        if (_mapping == nullptr || frame.pixels == nullptr)
+            return false;
+
+        const uint32_t rows = frame.height < _mode.height ? frame.height : _mode.height;
+        const uint32_t columns =
+            frame.width < _mode.width ? frame.width * 4 : _mode.pitch;
+        const uint32_t bytes = columns < frame.stride ? columns : frame.stride;
+
+        for (uint32_t row = 0; row < rows; ++row) {
+            const uint8_t* from = frame.pixels + static_cast<size_t>(row) * frame.stride;
+            uint8_t*       to =
+                static_cast<uint8_t*>(_mapping) + static_cast<size_t>(row) * _mode.pitch;
+
+            memcpy(to, from, bytes);
+        }
+
+        gfx_flip flip{};
+
+        flip.buffer.handle = _buffer_handle;
+        flip.flags         = GFX_FLIP_BLOCK;
+
+        if (ioctl(_fd, GFX_IOCTL_PAGE_FLIP, &flip) < 0) {
+            printf("compositor: page flip failed\n");
+
+            return false;
+        }
+
+        return true;
+    }
+
+    void gfx_output::stop() {
+        if (_mapping != nullptr)
+            munmap(_mapping, _mapping_size);
+
+        if (_fd >= 0) {
+            (void) ioctl(_fd, GFX_IOCTL_DESTROY_SCANOUT);
+
+            if (_buffer_handle != 0) {
+                gfx_handle handle{};
+
+                handle.handle = _buffer_handle;
+
+                (void) ioctl(_fd, GFX_IOCTL_FREE_BUFFER, &handle);
+            }
+
+            (void) ioctl(_fd, GFX_IOCTL_DROP_MASTER);
+            close(_fd);
+        }
+
+        _fd            = -1;
+        _buffer_handle = 0;
+        _mapping       = nullptr;
+        _mapping_size  = 0;
+    }
+} // namespace backend

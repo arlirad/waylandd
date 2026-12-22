@@ -5,7 +5,7 @@
 // clang-format off
 // <sys/socket.h> pulls the Astia syscall ABI, whose PROT_*/MS_* enumerators
 // collide with the macros in <sys/mman.h>; keep socket before mman.
-#include "wire.hpp"
+#include "core/wire.hpp"
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/mman.h>

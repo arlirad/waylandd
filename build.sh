@@ -57,14 +57,27 @@ compile() {
         -I"$root/src" "$@"
 }
 
-compile -c "$root/src/compositor.cpp" -o "$out/obj/compositor.o"
+compositor_objects=
+
+for source in \
+    "$root/src/core/display.cpp" \
+    "$root/src/platform/unix.cpp" \
+    "$root/src/backends/output/gfx_output.cpp" \
+    "$root/src/backends/input/fake_input.cpp" \
+    "$root/src/app/main.cpp"; do
+    object=$out/obj/$(basename "$source" .cpp).o
+
+    compile -c "$source" -o "$object"
+    compositor_objects="$compositor_objects $object"
+done
+
 # shellcheck disable=SC2086
 "$cxx" --target="$target" -nostdlib -nostartfiles -nodefaultlibs -static \
     -Wl,-no-pie -Wl,-e,_start -Wl,-Ttext-segment=0x40000000 \
-    -o "$out/bin/waylandd" "$crt0" "$out/obj/compositor.o" \
+    -o "$out/bin/waylandd" "$crt0" $compositor_objects \
     "$sysroot/lib/libastia_libc.a" "$builtins"
 
-compile -c "$root/src/client.cpp" -o "$out/obj/client.o"
+compile -c "$root/tests/client.cpp" -o "$out/obj/client.o"
 # shellcheck disable=SC2086
 "$cxx" --target="$target" -nostdlib -nostartfiles -nodefaultlibs -static \
     -Wl,-no-pie -Wl,-e,_start -Wl,-Ttext-segment=0x40000000 \
