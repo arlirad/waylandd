@@ -4,7 +4,7 @@
 # presents it through /dev/gfx, and both exit cleanly.
 set -eu
 
-root=$(CDPATH='' cd -- "$(dirname -- "$0")/../../.." && pwd)
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 build=${WAYLAND_TEST_BUILD:-$root/userspace/wayland-compositor/tests/build}
 sysroot=${ASTIA_SYSROOT:-/tmp/astia-zsh-build/sysroot}
 crt0=${ASTIA_CRT0:-/tmp/astia-zsh-build/astia/image/crt0.o}
