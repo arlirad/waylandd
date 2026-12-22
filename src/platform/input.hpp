@@ -22,6 +22,12 @@ namespace platform {
             (void) focused;
         }
 
+        /// Pollable descriptor, or -1 for sources that are drained directly
+        /// (the test source).
+        virtual int fd() const {
+            return -1;
+        }
+
         /// Non-blocking: true when an event was written to `event`.
         virtual bool next(key_event& event) = 0;
     };

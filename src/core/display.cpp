@@ -143,6 +143,8 @@ namespace {
         bool                    had_client;
         platform::output*       display;
         platform::input_source* input;
+        client*                 focused;
+        u32                     focused_surface;
     };
 
     server_state state;
@@ -306,7 +308,7 @@ namespace {
             source.width, source.height, source.stride, source.format};
     }
 
-    void deliver_input(client& peer);
+    void deliver_input();
 
     void commit_surface(client& peer, surface& target) {
         if (target.attached == nullptr)
@@ -346,20 +348,23 @@ namespace {
         target.attached = nullptr;
 
         if (target.mapped) {
+            state.focused         = &peer;
+            state.focused_surface = target.id;
+
             state.input->set_focused(true);
-            deliver_input(peer);
+            deliver_input();
         }
     }
 
-    void deliver_input(client& peer) {
-        if (state.input == nullptr)
+    void deliver_input() {
+        if (state.input == nullptr || state.focused == nullptr)
             return;
 
         platform::key_event event{};
 
         while (state.input->next(event)) {
-            for (keyboard& entry : peer.keyboards) {
-                send_keyboard_key(peer, entry, event.key, event.pressed);
+            for (keyboard& entry : state.focused->keyboards) {
+                send_keyboard_key(*state.focused, entry, event.key, event.pressed);
             }
         }
     }
@@ -546,6 +551,14 @@ namespace {
         surface& target = *static_cast<surface*>(entry.data);
 
         if (opcode == 0) {
+            if (state.focused == &peer && state.focused_surface == entry.id) {
+                state.focused         = nullptr;
+                state.focused_surface = 0;
+
+                if (state.input != nullptr)
+                    state.input->set_focused(false);
+            }
+
             destroy_object(peer, entry.id);
 
             target = surface{};
@@ -784,6 +797,14 @@ namespace {
         if (!peer.used)
             return;
 
+        if (state.focused == &peer) {
+            state.focused         = nullptr;
+            state.focused_surface = 0;
+
+            if (state.input != nullptr)
+                state.input->set_focused(false);
+        }
+
         for (pool& entry : peer.pools) {
             if (entry.mapping != nullptr)
                 platform::unmap_shared(entry.mapping, entry.size);
@@ -894,10 +915,11 @@ namespace {
         bool running = true;
 
         while (running) {
-            platform::poll_item items[1 + max_clients]{};
+            platform::poll_item items[2 + max_clients]{};
             client*             owners[max_clients]{};
 
-            u32 count = 1;
+            u32 count       = 1;
+            u32 input_index = 0;
 
             items[0].fd = state.listen_fd;
 
@@ -911,6 +933,14 @@ namespace {
                 ++count;
             }
 
+            const int input_fd = state.input != nullptr ? state.input->fd() : -1;
+            if (input_fd >= 0) {
+                input_index     = count;
+                items[count].fd = input_fd;
+
+                ++count;
+            }
+
             const int ready = platform::wait(items, count);
             if (ready < 0)
                 break;
@@ -919,12 +949,18 @@ namespace {
                 (void) accept_client();
 
             for (u32 index = 1; index < count; ++index) {
+                if (index == input_index)
+                    continue;
+
                 if (!items[index].readable)
                     continue;
 
                 if (!receive_client(*owners[index - 1]))
                     release_client(*owners[index - 1]);
             }
+
+            if (input_index != 0 && items[input_index].readable)
+                deliver_input();
 
             // A failed send marks the peer broken instead of tearing it down
             // inside a protocol handler.

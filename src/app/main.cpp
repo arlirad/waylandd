@@ -4,6 +4,7 @@
 #ifdef WAYLAND_HOST_TEST
 #include "backends/output/headless_output.hpp"
 #else
+#include "backends/input/astia_input.hpp"
 #include "backends/output/gfx_output.hpp"
 #endif
 
@@ -36,7 +37,17 @@ int main(int argc, char** argv) {
 #else
     backend::gfx_output output;
 #endif
-    backend::fake_input input(inject);
+    backend::fake_input     fake(inject);
+    platform::input_source* input = &fake;
+
+#ifndef WAYLAND_HOST_TEST
+    backend::astia_input real;
+
+    // The smoke hook is explicit: with a real event device present, normal
+    // operation reads it, while --inject-key keeps the deterministic test.
+    if (!inject && real.open())
+        input = &real;
+#endif
 
     platform::display_mode mode{};
 
@@ -46,7 +57,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    const int result = core::run(path, output, input);
+    const int result = core::run(path, output, *input);
 
     output.stop();
 
