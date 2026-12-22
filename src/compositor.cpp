@@ -746,7 +746,7 @@ namespace {
             if (entry.id != 0)
                 continue;
 
-            entry.id            = id;
+            entry.id           = id;
             entry.window       = static_cast<surface*>(surface_entry->data);
             entry.window->role = &entry;
 
