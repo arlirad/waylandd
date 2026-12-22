@@ -9,7 +9,6 @@
 #endif
 
 #include <signal.h>
-#include <stdio.h>
 #include <string.h>
 
 #ifdef WAYLAND_CROSS

@@ -5,7 +5,7 @@
 set -eu
 
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
-build=${WAYLAND_TEST_BUILD:-$root/userspace/wayland-compositor/tests/build}
+build=${WAYLAND_TEST_BUILD:-$root/tests/build}
 sysroot=${ASTIA_SYSROOT:-/tmp/astia-zsh-build/sysroot}
 crt0=${ASTIA_CRT0:-/tmp/astia-zsh-build/astia/image/crt0.o}
 kernel=${ASTIA_KERNEL:-$root/kernel/build-tests/src/astiakrn_test}
@@ -14,10 +14,21 @@ clang=${CLANG:-clang}
 cxx=${CXX:-clang++}
 qemu=${QEMU:-qemu-system-x86_64}
 cpio=${ASTIA_CPIO:-cpio}
+python=${PYTHON:-python3}
 grub_mkrescue=${GRUB_MKRESCUE:-grub-mkrescue}
 target=x86_64-unknown-elf
 resource=$($clang --target=$target -print-resource-dir)
 builtins=$resource/lib/linux/libclang_rt.builtins-x86_64.a
+
+# With a PS/2 module available, drive real keys through /dev/input/event0
+# instead of the compositor's injection hook.
+ps2_module=${ASTIA_PS2_MODULE:-$(dirname "$(dirname "$kernel")")/modules/ps2-keyboard/ps2-keyboard.km}
+real_input=0
+if [ -f "$ps2_module" ]; then
+    real_input=1
+fi
+qmp=${WAYLAND_QMP:-/tmp/waylandd-qmp-$$.sock}
+rm -f "$qmp"
 
 for required in "$kernel" "$base" "$sysroot/lib/libastia_libc.a" "$crt0" "$builtins"; do
     test -f "$required" || {
@@ -32,16 +43,20 @@ command -v "$grub_mkrescue" >/dev/null || {
 }
 
 rm -rf "$build"
-mkdir -p "$build/root/bin" "$build/root/sbin" "$build/root/lib" "$build/root/tmp" \
-    "$build/output"
+mkdir -p "$build/root/bin" "$build/root/sbin" "$build/root/lib" "$build/root/mod" \
+    "$build/root/tmp" "$build/output"
 
 ASTIA_SYSROOT="$sysroot" ASTIA_CRT0="$crt0" WAYLAND_BUILD="$build/output" \
     "$root/build.sh"
 
 common="--target=$target -ffreestanding -fno-builtin -fno-pic -fno-pie \
     -fno-stack-protector -fno-asynchronous-unwind-tables -mno-red-zone"
+runner_flags=
+if [ "$real_input" -eq 0 ]; then
+    runner_flags=-DWAYLAND_INJECT_KEY=1
+fi
 # shellcheck disable=SC2086
-$clang $common -nostdinc -isystem "$resource/include" \
+$clang $common $runner_flags -nostdinc -isystem "$resource/include" \
     -isystem "$sysroot/lib/include" -isystem "$sysroot/include" \
     -c "$root/tests/runner.c" -o "$build/runner.o"
 # shellcheck disable=SC2086
@@ -50,6 +65,9 @@ $clang $common -nostdlib -nostartfiles -nodefaultlibs -static -Wl,-no-pie \
     "$crt0" "$build/runner.o" "$sysroot/lib/libastia_libc.a" "$builtins"
 
 (cd "$build/root" && "$cpio" -idmu --quiet --no-absolute-filenames) <"$base"
+if [ "$real_input" -eq 1 ]; then
+    cp "$ps2_module" "$build/root/mod/"
+fi
 cp "$build/output/bin/"* "$build/root/bin/"
 cp "$build/runner" "$build/root/sbin/init"
 (cd "$build/root" && find . -print |
@@ -78,6 +96,7 @@ EOF
 "$grub_mkrescue" -o "$build/wayland.iso" "$stage" >/dev/null
 
 log=$build/qemu.log
+rm -f "$log" "$qmp"
 set +e
 # CTest gives this test TIMEOUT 300; keep the script's own ceiling below it so
 # a real hang is reported by the script (status 124) instead of CTest killing it.
@@ -88,10 +107,26 @@ timeout "${WAYLAND_QEMU_TIMEOUT:-285}" "$qemu" -cdrom "$build/wayland.iso" \
     -display none \
     -vga virtio \
     -monitor none \
+    -qmp "unix:$qmp,server=on,wait=off" \
     -device isa-debug-exit \
-    -no-reboot
+    -no-reboot &
+qemu_pid=$!
+if [ "$real_input" -eq 1 ]; then
+    # Inject only after the client's surface mapped: before that the
+    # compositor has no focused client and drops the events.
+    for _ in $(seq 1 600); do
+        if grep -qF "compositor: presented" "$log" 2>/dev/null; then
+            break
+        fi
+        kill -0 "$qemu_pid" 2>/dev/null || break
+        sleep 0.1
+    done
+    "$python" "$root/tests/qmp-send-key.py" "$qmp" a a a
+fi
+wait "$qemu_pid"
 status=$?
 set -e
+rm -f "$qmp"
 
 cat "$log"
 

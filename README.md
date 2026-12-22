@@ -21,7 +21,7 @@ scanout buffer and flipping it at vertical blank. The compositor takes display
 master ownership for its lifetime, so the kernel console is suspended while it
 runs.
 
-Keyboard input comes from Astia's `/dev/input/event0` when it exists; the
+Keyboard input comes from Astia's `/dev/input0` when it exists; the
 `--inject-key` smoke hook keeps the QEMU test deterministic.
 
 Not implemented yet: pointer/touch input, popups, subsurfaces, buffer

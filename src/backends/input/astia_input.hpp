@@ -14,7 +14,7 @@ namespace backend {
         astia_input(const astia_input&)            = delete;
         astia_input& operator=(const astia_input&) = delete;
 
-        bool open(const char* path = "/dev/input/event0");
+        bool open(const char* path = "/dev/input0");
 
         int fd() const override;
 
