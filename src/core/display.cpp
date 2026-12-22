@@ -32,6 +32,7 @@ namespace {
     constexpr u32 max_surfaces      = 8;
     constexpr u32 max_seats         = 2;
     constexpr u32 max_keyboards     = 4;
+    constexpr u32 max_pointers      = 4;
     constexpr u32 max_xdg_surfaces  = 8;
     constexpr u32 max_xdg_toplevels = 8;
     constexpr u32 max_fds           = 8;
@@ -50,12 +51,14 @@ namespace {
     constexpr u32 object_xdg_base     = 12;
     constexpr u32 object_xdg_surface  = 13;
     constexpr u32 object_xdg_toplevel = 14;
+    constexpr u32 object_pointer      = 15;
 
     constexpr u32 global_compositor = 1;
     constexpr u32 global_shm        = 2;
     constexpr u32 global_seat       = 3;
     constexpr u32 global_xdg        = 4;
 
+    constexpr u32 seat_pointer_capability  = 1;
     constexpr u32 seat_keyboard_capability = 2;
 
     constexpr u32 format_xrgb8888 = 1;
@@ -116,9 +119,15 @@ namespace {
         u32 focus;
     };
 
+    struct pointer {
+        u32 id;
+        u32 focus;
+    };
+
     struct seat {
         u32 id;
         u32 keyboard_id;
+        u32 pointer_id;
     };
 
     struct client {
@@ -135,6 +144,7 @@ namespace {
         surface      surfaces[max_surfaces];
         seat         seats[max_seats];
         keyboard     keyboards[max_keyboards];
+        pointer      pointers[max_pointers];
         xdg_surface  xdg_surfaces[max_xdg_surfaces];
         xdg_toplevel xdg_toplevels[max_xdg_toplevels];
     };
@@ -149,6 +159,10 @@ namespace {
         platform::input_source* input;
         client*                 focused;
         u32                     focused_surface;
+        surface*                cursor;
+        u32                     pointer_x;
+        u32                     pointer_y;
+        u32                     pointer_buttons;
         u32*                    canvas;
         u32                     canvas_width;
         u32                     canvas_height;
@@ -215,6 +229,62 @@ namespace {
         send_event(peer, message);
     }
 
+    void send_pointer_enter(client& peer, pointer& target, u32 surface_id) {
+        if (target.id == 0)
+            return;
+
+        target.focus = surface_id;
+
+        wl::writer message;
+
+        message.begin(target.id, 0);
+        message.put_u32(++state.serial);
+        message.put_u32(surface_id);
+        message.put_i32(static_cast<i32>(state.pointer_x << 8));
+        message.put_i32(static_cast<i32>(state.pointer_y << 8));
+        send_event(peer, message);
+    }
+
+    void send_pointer_motion(client& peer, pointer& target) {
+        if (target.id == 0 || target.focus == 0)
+            return;
+
+        wl::writer message;
+
+        message.begin(target.id, 2);
+        message.put_u32(0);
+        message.put_i32(static_cast<i32>(state.pointer_x << 8));
+        message.put_i32(static_cast<i32>(state.pointer_y << 8));
+        send_event(peer, message);
+    }
+
+    void send_pointer_button(client& peer, pointer& target, u32 button, u32 pressed) {
+        if (target.id == 0 || target.focus == 0)
+            return;
+
+        wl::writer message;
+
+        message.begin(target.id, 3);
+        message.put_u32(++state.serial);
+        message.put_u32(0);
+        message.put_u32(button);
+        message.put_u32(pressed);
+        send_event(peer, message);
+    }
+
+    void send_pointer_axis(client& peer, pointer& target, i32 value) {
+        if (target.id == 0 || target.focus == 0)
+            return;
+
+        wl::writer message;
+
+        message.begin(target.id, 4);
+        message.put_u32(0);
+        message.put_u32(0);
+        message.put_i32(value);
+        send_event(peer, message);
+    }
+
     void send_xdg_configure(client& peer, xdg_surface& target) {
         wl::writer toplevel;
 
@@ -237,7 +307,7 @@ namespace {
         wl::writer message;
 
         message.begin(seat_id, 0);
-        message.put_u32(seat_keyboard_capability);
+        message.put_u32(seat_pointer_capability | seat_keyboard_capability);
         send_event(peer, message);
     }
 
@@ -334,6 +404,13 @@ namespace {
             target.attached = nullptr;
         }
 
+        // Cursor surfaces are drawn by compose(), not mapped as windows.
+        if (state.cursor == &target) {
+            state.dirty = true;
+
+            return;
+        }
+
         if (target.current == nullptr)
             return;
 
@@ -358,6 +435,11 @@ namespace {
                     send_keyboard_enter(peer, entry, target.id);
             }
 
+            for (pointer& entry : peer.pointers) {
+                if (entry.id != 0)
+                    send_pointer_enter(peer, entry, target.id);
+            }
+
             state.focused         = &peer;
             state.focused_surface = target.id;
 
@@ -366,6 +448,33 @@ namespace {
         }
 
         state.dirty = true;
+    }
+
+    void draw_surface(surface& item, u32 x, u32 y) {
+        if (item.current == nullptr || x >= state.canvas_width ||
+            y >= state.canvas_height)
+            return;
+
+        const buffer& source = *item.current;
+
+        const u8* from =
+            reinterpret_cast<const u8*>(source.owner->mapping) + source.offset;
+
+        u32* const pixels = state.canvas;
+
+        const u32 words = state.canvas_pitch / 4;
+
+        const u32 rows = source.height < state.canvas_height - y
+                             ? source.height
+                             : state.canvas_height - y;
+        const u32 columns =
+            source.width < state.canvas_width - x ? source.width : state.canvas_width - x;
+
+        for (u32 row = 0; row < rows; ++row) {
+            memcpy(pixels + static_cast<usz>(y + row) * words + x,
+                   from + static_cast<usz>(row) * source.stride,
+                   static_cast<usz>(columns) * 4);
+        }
     }
 
     void compose() {
@@ -387,29 +496,16 @@ namespace {
         for (u32 z = 0; z < state.next_z; ++z) {
             for (client& peer : state.clients) {
                 for (surface& item : peer.surfaces) {
-                    if (!item.mapped || item.z != z || item.current == nullptr)
+                    if (!item.mapped || item.z != z)
                         continue;
 
-                    const buffer& source = *item.current;
-
-                    const u8* from = reinterpret_cast<const u8*>(source.owner->mapping) +
-                                     source.offset;
-
-                    const u32 rows    = source.height < state.canvas_height - item.y
-                                            ? source.height
-                                            : state.canvas_height - item.y;
-                    const u32 columns = source.width < state.canvas_width - item.x
-                                            ? source.width
-                                            : state.canvas_width - item.x;
-
-                    for (u32 row = 0; row < rows; ++row) {
-                        memcpy(pixels + static_cast<usz>(item.y + row) * words + item.x,
-                               from + static_cast<usz>(row) * source.stride,
-                               static_cast<usz>(columns) * 4);
-                    }
+                    draw_surface(item, item.x, item.y);
                 }
             }
         }
+
+        if (state.cursor != nullptr)
+            draw_surface(*state.cursor, state.pointer_x, state.pointer_y);
 
         platform::frame_view frame{reinterpret_cast<const u8*>(state.canvas),
                                    state.canvas_width, state.canvas_height,
@@ -435,12 +531,57 @@ namespace {
         if (state.input == nullptr || state.focused == nullptr)
             return;
 
-        platform::key_event event{};
+        platform::input_event event{};
 
         while (state.input->next(event)) {
-            for (keyboard& entry : state.focused->keyboards) {
-                send_keyboard_key(*state.focused, entry, event.key, event.pressed);
+            if (event.kind == platform::input_kind::key) {
+                for (keyboard& entry : state.focused->keyboards) {
+                    send_keyboard_key(*state.focused, entry, event.key.key,
+                                      event.key.pressed);
+                }
+
+                continue;
             }
+
+            const long x = static_cast<long>(state.pointer_x) + event.pointer.dx;
+            const long y = static_cast<long>(state.pointer_y) + event.pointer.dy;
+
+            state.pointer_x = static_cast<u32>(
+                x < 0                                        ? 0
+                : x >= static_cast<long>(state.canvas_width) ? state.canvas_width - 1
+                                                             : x);
+            state.pointer_y = static_cast<u32>(
+                y < 0                                         ? 0
+                : y >= static_cast<long>(state.canvas_height) ? state.canvas_height - 1
+                                                              : y);
+
+            for (pointer& entry : state.focused->pointers) {
+                send_pointer_motion(*state.focused, entry);
+            }
+
+            constexpr u32 button_codes[5] = {0x110, 0x111, 0x112, 0x113, 0x114};
+            const u32     changed         = state.pointer_buttons ^ event.pointer.buttons;
+
+            for (u32 index = 0; index < 5; ++index) {
+                if ((changed & (1u << index)) == 0)
+                    continue;
+
+                for (pointer& entry : state.focused->pointers) {
+                    send_pointer_button(*state.focused, entry, button_codes[index],
+                                        (event.pointer.buttons >> index) & 1);
+                }
+
+                state.pointer_buttons ^= 1u << index;
+            }
+
+            if (event.pointer.wheel != 0) {
+                for (pointer& entry : state.focused->pointers) {
+                    send_pointer_axis(*state.focused, entry,
+                                      event.pointer.wheel * 10 * 256);
+                }
+            }
+
+            state.dirty = true;
         }
     }
 
@@ -637,6 +778,9 @@ namespace {
             if (target.current != nullptr)
                 send_buffer_release(peer, target.current->id);
 
+            if (state.cursor == &target)
+                state.cursor = nullptr;
+
             destroy_object(peer, entry.id);
 
             target = surface{};
@@ -682,6 +826,24 @@ namespace {
     void handle_seat(client& peer, u32 opcode, wl::reader& arguments, object& entry) {
         seat& target = *static_cast<seat*>(entry.data);
 
+        if (opcode == 0) {
+            const u32 id = arguments.get_u32();
+
+            for (pointer& entry_pointer : peer.pointers) {
+                if (entry_pointer.id != 0)
+                    continue;
+
+                entry_pointer.id = id;
+
+                if (create_object(peer, id, object_pointer, &entry_pointer) != nullptr)
+                    target.pointer_id = id;
+
+                return;
+            }
+
+            return;
+        }
+
         if (opcode == 1) {
             const u32 id = arguments.get_u32();
 
@@ -726,6 +888,48 @@ namespace {
         destroy_object(peer, entry.id);
 
         target = keyboard{};
+    }
+
+    void handle_pointer(client& peer, u32 opcode, wl::reader& arguments, object& entry) {
+        pointer& target = *static_cast<pointer*>(entry.data);
+
+        if (opcode == 1) {
+            destroy_object(peer, entry.id);
+
+            target = pointer{};
+
+            return;
+        }
+
+        if (opcode != 0)
+            return;
+
+        arguments.get_u32(); // serial
+
+        const u32 surface_id = arguments.get_u32();
+
+        arguments.get_i32();
+        arguments.get_i32();
+
+        surface* cursor = nullptr;
+
+        if (surface_id != 0) {
+            object* cursor_entry = find_object(peer, surface_id);
+
+            if (cursor_entry != nullptr && cursor_entry->type == object_surface)
+                cursor = static_cast<surface*>(cursor_entry->data);
+        }
+
+        if (cursor != nullptr && cursor->mapped) {
+            cursor->mapped = false;
+
+            if (state.focused_surface == cursor->id) {
+                state.focused         = nullptr;
+                state.focused_surface = 0;
+            }
+        }
+
+        state.cursor = cursor;
     }
 
     void handle_xdg_base(client& peer, u32 opcode, wl::reader& arguments) {
@@ -857,6 +1061,9 @@ namespace {
         case object_keyboard:
             handle_keyboard(peer, header.opcode, *entry);
             break;
+        case object_pointer:
+            handle_pointer(peer, header.opcode, arguments, *entry);
+            break;
         case object_xdg_base:
             handle_xdg_base(peer, header.opcode, arguments);
             break;
@@ -881,6 +1088,11 @@ namespace {
 
             if (state.input != nullptr)
                 state.input->set_focused(false);
+        }
+
+        for (surface& item : peer.surfaces) {
+            if (state.cursor == &item)
+                state.cursor = nullptr;
         }
 
         for (pool& entry : peer.pools) {

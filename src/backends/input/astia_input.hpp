@@ -18,11 +18,18 @@ namespace backend {
 
         int fd() const override;
 
-        bool next(platform::key_event& event) override;
+        bool next(platform::input_event& event) override;
 
         private:
         int      _fd = -1;
         char     _buffer[128]{};
         uint32_t _length = 0;
+
+        // One pointer sample spans several records (X, Y, WHEEL, BUTTONS);
+        // the BUTTONS record completes and emits it.
+        int32_t  _pointer_x       = 0;
+        int32_t  _pointer_y       = 0;
+        int32_t  _pointer_wheel   = 0;
+        uint32_t _pointer_buttons = 0;
     };
 } // namespace backend

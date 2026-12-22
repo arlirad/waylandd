@@ -23,23 +23,32 @@ namespace {
     using wl::u8;
     using wl::usz;
 
-    constexpr u32 registry_id    = 2;
-    constexpr u32 compositor_id  = 3;
-    constexpr u32 shm_id         = 4;
-    constexpr u32 seat_id        = 5;
-    constexpr u32 xdg_base_id    = 6;
-    constexpr u32 keyboard_id    = 7;
-    constexpr u32 pool_id        = 8;
-    constexpr u32 buffer_id      = 9;
-    constexpr u32 surface_id     = 10;
-    constexpr u32 xdg_surface_id = 11;
-    constexpr u32 toplevel_id    = 12;
-    constexpr u32 callback_id    = 13;
+    constexpr u32 registry_id       = 2;
+    constexpr u32 compositor_id     = 3;
+    constexpr u32 shm_id            = 4;
+    constexpr u32 seat_id           = 5;
+    constexpr u32 xdg_base_id       = 6;
+    constexpr u32 keyboard_id       = 7;
+    constexpr u32 pool_id           = 8;
+    constexpr u32 buffer_id         = 9;
+    constexpr u32 surface_id        = 10;
+    constexpr u32 xdg_surface_id    = 11;
+    constexpr u32 toplevel_id       = 12;
+    constexpr u32 callback_id       = 13;
+    constexpr u32 pointer_id        = 14;
+    constexpr u32 cursor_surface_id = 15;
+    constexpr u32 cursor_buffer_id  = 16;
 
     constexpr u32 rectangle_width  = 64;
     constexpr u32 rectangle_height = 64;
     constexpr u32 rectangle_stride = rectangle_width * 4;
     constexpr u32 rectangle_bytes  = rectangle_stride * rectangle_height;
+
+    constexpr u32 cursor_width  = 16;
+    constexpr u32 cursor_height = 16;
+    constexpr u32 cursor_stride = cursor_width * 4;
+    constexpr u32 cursor_bytes  = cursor_stride * cursor_height;
+    constexpr u32 pool_bytes    = rectangle_bytes + cursor_bytes;
 
     constexpr u32 global_compositor = 1;
     constexpr u32 global_shm        = 2;
@@ -60,6 +69,8 @@ namespace {
         bool released;
         bool done;
         bool key_seen;
+        bool pointer_motion;
+        bool pointer_button;
         u32  configure_serial;
     };
 
@@ -202,6 +213,12 @@ namespace {
             else if (header.object == keyboard_id && header.opcode == 3) {
                 client.key_seen = true;
             }
+            else if (header.object == pointer_id && header.opcode == 2) {
+                client.pointer_motion = true;
+            }
+            else if (header.object == pointer_id && header.opcode == 3) {
+                client.pointer_button = true;
+            }
 
             consumed += header.size;
         }
@@ -248,11 +265,14 @@ int main(int argc, char** argv) {
 #endif
     const char* path = argc > 1 ? argv[1] : "/tmp/wayland-0";
 
-    bool expect_key = false;
+    bool expect_key     = false;
+    bool expect_pointer = false;
 
     for (int index = 2; index < argc; ++index) {
         if (strcmp(argv[index], "--expect-key") == 0)
             expect_key = true;
+        else if (strcmp(argv[index], "--expect-pointer") == 0)
+            expect_pointer = true;
     }
 
     client_state client{};
@@ -289,16 +309,24 @@ int main(int argc, char** argv) {
         (void) send_message(client.fd, message);
     }
 
+    {
+        wl::writer message;
+
+        message.begin(seat_id, 0);
+        message.put_u32(pointer_id);
+        (void) send_message(client.fd, message);
+    }
+
     const int shm_fd = shm_open("/waylandd-client", O_CREAT | O_RDWR, 0600);
 
-    if (shm_fd < 0 || ftruncate(shm_fd, rectangle_bytes) != 0) {
+    if (shm_fd < 0 || ftruncate(shm_fd, pool_bytes) != 0) {
         printf("client: shm failed\n");
 
         return 1;
     }
 
     auto* pixels = static_cast<u8*>(
-        mmap(nullptr, rectangle_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, shm_fd, 0));
+        mmap(nullptr, pool_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, shm_fd, 0));
     if (pixels == MAP_FAILED) {
         printf("client: shm mmap failed\n");
 
@@ -313,13 +341,22 @@ int main(int argc, char** argv) {
         }
     }
 
+    for (u32 row = 0; row < cursor_height; ++row) {
+        u32* line =
+            reinterpret_cast<u32*>(pixels + rectangle_bytes + row * cursor_stride);
+
+        for (u32 column = 0; column < cursor_width; ++column) {
+            line[column] = 0x00ffffff;
+        }
+    }
+
     {
         wl::writer message;
 
         message.begin(shm_id, 0);
         message.put_u32(pool_id);
         message.put_u32(0);
-        message.put_u32(rectangle_bytes);
+        message.put_u32(pool_bytes);
         (void) send_message(client.fd, message, shm_fd);
     }
 
@@ -339,8 +376,57 @@ int main(int argc, char** argv) {
     {
         wl::writer message;
 
+        message.begin(pool_id, 0);
+        message.put_u32(cursor_buffer_id);
+        message.put_u32(rectangle_bytes);
+        message.put_u32(cursor_width);
+        message.put_u32(cursor_height);
+        message.put_u32(cursor_stride);
+        message.put_u32(format_xrgb8888);
+        (void) send_message(client.fd, message);
+    }
+
+    {
+        wl::writer message;
+
         message.begin(compositor_id, 0);
         message.put_u32(surface_id);
+        (void) send_message(client.fd, message);
+    }
+
+    {
+        wl::writer message;
+
+        message.begin(compositor_id, 0);
+        message.put_u32(cursor_surface_id);
+        (void) send_message(client.fd, message);
+    }
+
+    {
+        wl::writer message;
+
+        message.begin(pointer_id, 0);
+        message.put_u32(1);
+        message.put_u32(cursor_surface_id);
+        message.put_u32(0);
+        message.put_u32(0);
+        (void) send_message(client.fd, message);
+    }
+
+    {
+        wl::writer message;
+
+        message.begin(cursor_surface_id, 1);
+        message.put_u32(cursor_buffer_id);
+        message.put_u32(0);
+        message.put_u32(0);
+        (void) send_message(client.fd, message);
+    }
+
+    {
+        wl::writer message;
+
+        message.begin(cursor_surface_id, 6);
         (void) send_message(client.fd, message);
     }
 
@@ -421,7 +507,8 @@ int main(int argc, char** argv) {
         (void) send_message(client.fd, message);
     }
 
-    while (!client.done || (expect_key && !client.key_seen)) {
+    while (!client.done || (expect_key && !client.key_seen) ||
+           (expect_pointer && !(client.pointer_motion && client.pointer_button))) {
         if (!receive(client)) {
             printf("client: present timeout\n");
 
@@ -431,7 +518,7 @@ int main(int argc, char** argv) {
 
     printf("CLIENT_OK\n");
 
-    munmap(pixels, rectangle_bytes);
+    munmap(pixels, pool_bytes);
     close(shm_fd);
     close(client.fd);
     shm_unlink("/waylandd-client");

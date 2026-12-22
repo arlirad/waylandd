@@ -23,7 +23,7 @@ socket=$build/wayland-0
 
 rm -f "$socket"
 
-"$build/compositor" --inject-key "$socket" >"$build/compositor.log" 2>&1 &
+"$build/compositor" --inject-key --inject-pointer "$socket" >"$build/compositor.log" 2>&1 &
 pid=$!
 
 trap 'kill "$pid" 2>/dev/null || true' EXIT
@@ -33,7 +33,7 @@ for _ in $(seq 1 100); do
     sleep 0.05
 done
 
-"$build/client" "$socket" --expect-key >"$build/client.log" 2>&1
+"$build/client" "$socket" --expect-key --expect-pointer >"$build/client.log" 2>&1
 
 wait "$pid"
 
