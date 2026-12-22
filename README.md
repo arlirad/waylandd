@@ -13,14 +13,18 @@ The server core implements:
 - `wl_surface` (`attach`, `damage`, `frame`, `commit`, `destroy`)
 - `wl_shm` (`create_pool`), `wl_shm_pool` (`create_buffer`, `destroy`)
 - `wl_buffer` (`destroy`, `release`)
+- `wl_seat` (keyboard capability), `wl_keyboard` (keymap, enter, key)
+- `xdg_wm_base`, `xdg_surface` (configure/ack), `xdg_toplevel` (configure, map)
 
 Surfaces are presented by copying shared-memory pixels into a `/dev/gfx`
 scanout buffer and flipping it at vertical blank. The compositor takes display
 master ownership for its lifetime, so the kernel console is suspended while it
 runs.
 
-Not implemented yet: input/seats, subsurfaces, xdg-shell, buffer transforms and
-scaling, dmabuf import/export, alpha blending, and multiple outputs.
+Not implemented yet: pointer/touch input, real input-device sources, popups,
+subsurfaces, buffer transforms and scaling, dmabuf import/export, alpha
+blending, and multiple outputs. The smoke test injects one key event through a
+compositor test hook because the bring-up image has no input device yet.
 
 ## Building
 

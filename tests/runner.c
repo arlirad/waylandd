@@ -51,7 +51,8 @@ int main() {
 
     const int compositor = fork();
     if (compositor == 0) {
-        char* arguments[] = {(char*) "waylandd", (char*) socket_path, NULL};
+        char* arguments[] = {(char*) "waylandd", (char*) "--inject-key",
+                             (char*) socket_path, NULL};
 
         execve("/bin/waylandd", arguments, environment);
         _exit(127);
@@ -85,7 +86,8 @@ int main() {
 
     const int client = fork();
     if (client == 0) {
-        char* arguments[] = {(char*) "wayland-client", (char*) socket_path, NULL};
+        char* arguments[] = {(char*) "wayland-client", (char*) socket_path,
+                             (char*) "--expect-key", NULL};
 
         execve("/bin/wayland-client", arguments, environment);
         _exit(127);
