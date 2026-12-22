@@ -38,6 +38,6 @@ done
 wait "$pid"
 
 grep -q "CLIENT_OK" "$build/client.log"
-grep -q "presented 64x64" "$build/compositor.log"
+grep -q "compositor: presented" "$build/compositor.log"
 
 echo "waylandd host smoke: PASS"

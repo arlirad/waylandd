@@ -421,7 +421,7 @@ int main(int argc, char** argv) {
         (void) send_message(client.fd, message);
     }
 
-    while (!client.released || !client.done || (expect_key && !client.key_seen)) {
+    while (!client.done || (expect_key && !client.key_seen)) {
         if (!receive(client)) {
             printf("client: present timeout\n");
 

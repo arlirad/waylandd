@@ -30,6 +30,9 @@ namespace platform {
         /// Take the device and report its mode.
         virtual bool start(display_mode& mode) = 0;
 
+        /// Mode reported by the last start().
+        virtual display_mode mode() const = 0;
+
         /// Show one frame.  May block until the device is ready for it.
         virtual bool present(const frame_view& frame) = 0;
 

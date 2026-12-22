@@ -90,7 +90,11 @@ namespace {
         bool         used;
         bool         configured;
         bool         mapped;
+        u32          x;
+        u32          y;
+        u32          z;
         buffer*      attached;
+        buffer*      current;
         u32          frame_callback;
         xdg_surface* role;
     };
@@ -145,6 +149,12 @@ namespace {
         platform::input_source* input;
         client*                 focused;
         u32                     focused_surface;
+        u32*                    canvas;
+        u32                     canvas_width;
+        u32                     canvas_height;
+        u32                     canvas_pitch;
+        u32                     next_z;
+        bool                    dirty;
     };
 
     server_state state;
@@ -311,48 +321,113 @@ namespace {
     void deliver_input();
 
     void commit_surface(client& peer, surface& target) {
-        if (target.attached == nullptr)
-            return;
-
         // An xdg surface is not allowed to show anything before the client
         // acknowledged its configure.
         if (target.role != nullptr && !target.role->configured)
             return;
 
-        buffer& source = *target.attached;
+        if (target.attached != nullptr) {
+            if (target.current != nullptr && target.current != target.attached)
+                send_buffer_release(peer, target.current->id);
 
-        const bool shown =
-            state.display != nullptr && state.display->present(view_of(source));
+            target.current  = target.attached;
+            target.attached = nullptr;
+        }
 
-        if (shown) {
-            report("compositor: presented %ux%u\n", source.width, source.height);
+        if (target.current == nullptr)
+            return;
 
-            if (!target.mapped) {
-                target.mapped = true;
+        if (!target.mapped) {
+            target.mapped = true;
+            target.z      = state.next_z++;
 
-                for (keyboard& entry : peer.keyboards) {
-                    if (entry.id != 0)
-                        send_keyboard_enter(peer, entry, target.id);
-                }
+            const platform::display_mode mode = state.display->mode();
+
+            const u32 span_x = mode.width > target.current->width
+                                   ? mode.width - target.current->width
+                                   : 1;
+            const u32 span_y = mode.height > target.current->height
+                                   ? mode.height - target.current->height
+                                   : 1;
+
+            target.x = (target.z * 32) % span_x;
+            target.y = (target.z * 32) % span_y;
+
+            for (keyboard& entry : peer.keyboards) {
+                if (entry.id != 0)
+                    send_keyboard_enter(peer, entry, target.id);
             }
-        }
 
-        send_buffer_release(peer, source.id);
-
-        if (target.frame_callback != 0) {
-            send_callback_done(peer, target.frame_callback, ++state.serial);
-
-            target.frame_callback = 0;
-        }
-
-        target.attached = nullptr;
-
-        if (target.mapped) {
             state.focused         = &peer;
             state.focused_surface = target.id;
 
             state.input->set_focused(true);
             deliver_input();
+        }
+
+        state.dirty = true;
+    }
+
+    void compose() {
+        if (!state.dirty || state.canvas == nullptr)
+            return;
+
+        state.dirty = false;
+
+        u32* pixels = state.canvas;
+
+        const u32 words = state.canvas_pitch / 4;
+
+        for (u32 row = 0; row < state.canvas_height; ++row) {
+            for (u32 column = 0; column < words; ++column) {
+                pixels[static_cast<usz>(row) * words + column] = 0x00202020;
+            }
+        }
+
+        for (u32 z = 0; z < state.next_z; ++z) {
+            for (client& peer : state.clients) {
+                for (surface& item : peer.surfaces) {
+                    if (!item.mapped || item.z != z || item.current == nullptr)
+                        continue;
+
+                    const buffer& source = *item.current;
+
+                    const u8* from = reinterpret_cast<const u8*>(source.owner->mapping) +
+                                     source.offset;
+
+                    const u32 rows    = source.height < state.canvas_height - item.y
+                                            ? source.height
+                                            : state.canvas_height - item.y;
+                    const u32 columns = source.width < state.canvas_width - item.x
+                                            ? source.width
+                                            : state.canvas_width - item.x;
+
+                    for (u32 row = 0; row < rows; ++row) {
+                        memcpy(pixels + static_cast<usz>(item.y + row) * words + item.x,
+                               from + static_cast<usz>(row) * source.stride,
+                               static_cast<usz>(columns) * 4);
+                    }
+                }
+            }
+        }
+
+        platform::frame_view frame{reinterpret_cast<const u8*>(state.canvas),
+                                   state.canvas_width, state.canvas_height,
+                                   state.canvas_pitch, state.display->mode().format};
+
+        if (state.display->present(frame))
+            report("compositor: presented %ux%u\n", state.canvas_width,
+                   state.canvas_height);
+
+        for (client& peer : state.clients) {
+            for (surface& item : peer.surfaces) {
+                if (!item.mapped || item.frame_callback == 0)
+                    continue;
+
+                send_callback_done(peer, item.frame_callback, ++state.serial);
+
+                item.frame_callback = 0;
+            }
         }
     }
 
@@ -558,6 +633,9 @@ namespace {
                 if (state.input != nullptr)
                     state.input->set_focused(false);
             }
+
+            if (target.current != nullptr)
+                send_buffer_release(peer, target.current->id);
 
             destroy_object(peer, entry.id);
 
@@ -826,6 +904,9 @@ namespace {
 
         if (state.active_clients != 0)
             --state.active_clients;
+
+        if (state.active_clients == 0)
+            state.next_z = 0;
     }
 
     bool receive_client(client& peer) {
@@ -912,6 +993,20 @@ namespace {
 
         report("compositor: listening on %s\n", socket_path);
 
+        const platform::display_mode mode = display.mode();
+
+        state.canvas_width  = mode.width;
+        state.canvas_height = mode.height;
+        state.canvas_pitch  = mode.pitch;
+        state.canvas =
+            static_cast<u32*>(malloc(static_cast<usz>(mode.pitch) * mode.height));
+
+        if (state.canvas == nullptr) {
+            platform::close_fd(state.listen_fd);
+
+            return 1;
+        }
+
         bool running = true;
 
         while (running) {
@@ -969,6 +1064,8 @@ namespace {
                     release_client(peer);
             }
 
+            compose();
+
             if (state.had_client && state.active_clients == 0)
                 running = false;
         }
@@ -978,6 +1075,7 @@ namespace {
         }
 
         platform::close_fd(state.listen_fd);
+        free(state.canvas);
 
         report("compositor: done\n");
 

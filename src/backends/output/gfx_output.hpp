@@ -11,6 +11,11 @@ namespace backend {
         ~gfx_output() override;
 
         bool start(platform::display_mode& mode) override;
+
+        platform::display_mode mode() const override {
+            return _mode;
+        }
+
         bool present(const platform::frame_view& frame) override;
         void stop() override;
 
