@@ -34,25 +34,38 @@ namespace {
     using wl::u8;
     using wl::usz;
 
-    constexpr u32 max_clients  = 4;
-    constexpr u32 max_objects  = 128;
-    constexpr u32 max_pools    = 4;
-    constexpr u32 max_buffers  = 16;
-    constexpr u32 max_surfaces = 8;
-    constexpr u32 max_fds      = 8;
+    constexpr u32 max_clients       = 4;
+    constexpr u32 max_objects       = 128;
+    constexpr u32 max_pools         = 4;
+    constexpr u32 max_buffers       = 16;
+    constexpr u32 max_surfaces      = 8;
+    constexpr u32 max_seats         = 2;
+    constexpr u32 max_keyboards     = 4;
+    constexpr u32 max_xdg_surfaces  = 8;
+    constexpr u32 max_xdg_toplevels = 8;
+    constexpr u32 max_fds           = 8;
 
-    constexpr u32 object_display    = 1;
-    constexpr u32 object_registry   = 2;
-    constexpr u32 object_callback   = 3;
-    constexpr u32 object_compositor = 4;
-    constexpr u32 object_surface    = 5;
-    constexpr u32 object_region     = 6;
-    constexpr u32 object_shm        = 7;
-    constexpr u32 object_pool       = 8;
-    constexpr u32 object_buffer     = 9;
+    constexpr u32 object_display      = 1;
+    constexpr u32 object_registry     = 2;
+    constexpr u32 object_callback     = 3;
+    constexpr u32 object_compositor   = 4;
+    constexpr u32 object_surface      = 5;
+    constexpr u32 object_region       = 6;
+    constexpr u32 object_shm          = 7;
+    constexpr u32 object_pool         = 8;
+    constexpr u32 object_buffer       = 9;
+    constexpr u32 object_seat         = 10;
+    constexpr u32 object_keyboard     = 11;
+    constexpr u32 object_xdg_base     = 12;
+    constexpr u32 object_xdg_surface  = 13;
+    constexpr u32 object_xdg_toplevel = 14;
 
     constexpr u32 global_compositor = 1;
     constexpr u32 global_shm        = 2;
+    constexpr u32 global_seat       = 3;
+    constexpr u32 global_xdg        = 4;
+
+    constexpr u32 seat_keyboard_capability = 2;
 
     constexpr u32 format_xrgb8888 = 1;
     constexpr u32 format_argb8888 = 2;
@@ -79,23 +92,55 @@ namespace {
         u32   format;
     };
 
+    struct xdg_surface;
+
     struct surface {
-        bool    used;
-        buffer* attached;
-        u32     frame_callback;
+        u32          id;
+        bool         used;
+        bool         configured;
+        bool         mapped;
+        buffer*      attached;
+        u32          frame_callback;
+        xdg_surface* role;
+    };
+
+    struct xdg_surface {
+        u32      id;
+        surface* surface;
+        u32      toplevel_id;
+        bool     configured;
+    };
+
+    struct xdg_toplevel {
+        u32 id;
+        u32 xdg_surface_id;
+    };
+
+    struct keyboard {
+        u32 id;
+        u32 focus;
+    };
+
+    struct seat {
+        u32 id;
+        u32 keyboard_id;
     };
 
     struct client {
-        int     fd;
-        bool    used;
-        u8      input[16384];
-        u32     input_length;
-        int     pending_fds[max_fds];
-        u32     pending_fd_count;
-        object  objects[max_objects];
-        pool    pools[max_pools];
-        buffer  buffers[max_buffers];
-        surface surfaces[max_surfaces];
+        int          fd;
+        bool         used;
+        u8           input[16384];
+        u32          input_length;
+        int          pending_fds[max_fds];
+        u32          pending_fd_count;
+        object       objects[max_objects];
+        pool         pools[max_pools];
+        buffer       buffers[max_buffers];
+        surface      surfaces[max_surfaces];
+        seat         seats[max_seats];
+        keyboard     keyboards[max_keyboards];
+        xdg_surface  xdg_surfaces[max_xdg_surfaces];
+        xdg_toplevel xdg_toplevels[max_xdg_toplevels];
     };
 
     struct display_mode {
@@ -119,6 +164,8 @@ namespace {
         u32       serial;
         u32       active_clients;
         bool      had_client;
+        bool      inject_key;
+        bool      injected;
         gfx_state gfx;
     };
 
@@ -163,6 +210,91 @@ namespace {
 
         if (!write_all(peer.fd, data, size))
             peer.used = false;
+    }
+
+    void send_event_with_fd(client& peer, wl::writer& message, int passed_fd) {
+        usz size = 0;
+
+        const u8* data = message.finish(size);
+
+        struct iovec vector {
+            const_cast<u8*>(data), size
+        };
+
+        struct msghdr header {};
+
+        char control[CMSG_SPACE(sizeof(int))] = {};
+
+        header.msg_iov        = &vector;
+        header.msg_iovlen     = 1;
+        header.msg_control    = control;
+        header.msg_controllen = sizeof control;
+
+        struct cmsghdr* cmsg = CMSG_FIRSTHDR(&header);
+
+        cmsg->cmsg_level = SOL_SOCKET;
+        cmsg->cmsg_type  = SCM_RIGHTS;
+        cmsg->cmsg_len   = CMSG_LEN(sizeof(int));
+
+        memcpy(CMSG_DATA(cmsg), &passed_fd, sizeof passed_fd);
+
+        if (sendmsg(peer.fd, &header, 0) != static_cast<long>(size))
+            peer.used = false;
+    }
+
+    void send_keyboard_key(client& peer, keyboard& target, u32 key, u32 pressed) {
+        if (target.id == 0 || target.focus == 0)
+            return;
+
+        wl::writer message;
+
+        message.begin(target.id, 3);
+        message.put_u32(++state.serial);
+        message.put_u32(0);
+        message.put_u32(key);
+        message.put_u32(pressed);
+        send_event(peer, message);
+    }
+
+    void send_keyboard_enter(client& peer, keyboard& target, u32 surface_id) {
+        if (target.id == 0)
+            return;
+
+        target.focus = surface_id;
+
+        wl::writer message;
+
+        message.begin(target.id, 1);
+        message.put_u32(++state.serial);
+        message.put_u32(surface_id);
+        message.put_u32(0);
+        send_event(peer, message);
+    }
+
+    void send_xdg_configure(client& peer, xdg_surface& target) {
+        wl::writer toplevel;
+
+        toplevel.begin(target.toplevel_id, 0);
+        toplevel.put_i32(0);
+        toplevel.put_i32(0);
+        toplevel.put_u32(0);
+        send_event(peer, toplevel);
+
+        wl::writer configure;
+
+        configure.begin(target.id, 0);
+        configure.put_u32(++state.serial);
+        send_event(peer, configure);
+
+        target.configured = false;
+    }
+
+    void send_seat_capabilities(client& peer, u32 seat_id) {
+        wl::writer message;
+
+        message.begin(seat_id, 0);
+        message.put_u32(seat_keyboard_capability);
+        send_event(peer, message);
     }
 
     object* find_object(client& peer, u32 id) {
@@ -276,10 +408,25 @@ namespace {
         if (target.attached == nullptr)
             return;
 
+        // An xdg surface is not allowed to show anything before the client
+        // acknowledged its configure.
+        if (target.role != nullptr && !target.role->configured)
+            return;
+
         buffer& source = *target.attached;
 
-        if (gfx_present(source))
+        if (gfx_present(source)) {
             report("compositor: presented %ux%u\n", source.width, source.height);
+
+            if (!target.mapped) {
+                target.mapped = true;
+
+                for (keyboard& entry : peer.keyboards) {
+                    if (entry.id != 0)
+                        send_keyboard_enter(peer, entry, target.id);
+                }
+            }
+        }
 
         send_buffer_release(peer, source.id);
 
@@ -290,6 +437,18 @@ namespace {
         }
 
         target.attached = nullptr;
+
+        // Test hook: there is no real input device in the bring-up image, so
+        // the smoke test asks the compositor to deliver one key press/release
+        // once a surface has been mapped.
+        if (state.inject_key && !state.injected && target.mapped) {
+            for (keyboard& entry : peer.keyboards) {
+                send_keyboard_key(peer, entry, 16, 1);
+                send_keyboard_key(peer, entry, 16, 0);
+            }
+
+            state.injected = true;
+        }
     }
 
     void handle_display(client& peer, u32 opcode, wl::reader& arguments) {
@@ -308,6 +467,8 @@ namespace {
             if (create_object(peer, id, object_registry, nullptr) != nullptr) {
                 send_global(peer, global_compositor, "wl_compositor", 1);
                 send_global(peer, global_shm, "wl_shm", 1);
+                send_global(peer, global_seat, "wl_seat", 1);
+                send_global(peer, global_xdg, "xdg_wm_base", 1);
             }
         }
     }
@@ -335,6 +496,22 @@ namespace {
             if (create_object(peer, id, object_shm, nullptr) != nullptr)
                 send_shm_formats(peer, id);
         }
+        else if (name == global_seat && strcmp(interface, "wl_seat") == 0) {
+            for (seat& entry : peer.seats) {
+                if (entry.id != 0)
+                    continue;
+
+                entry.id = id;
+
+                if (create_object(peer, id, object_seat, &entry) != nullptr)
+                    send_seat_capabilities(peer, id);
+
+                break;
+            }
+        }
+        else if (name == global_xdg && strcmp(interface, "xdg_wm_base") == 0) {
+            create_object(peer, id, object_xdg_base, nullptr);
+        }
     }
 
     void handle_compositor(client& peer, u32 opcode, wl::reader& arguments) {
@@ -346,6 +523,7 @@ namespace {
                     continue;
 
                 if (create_object(peer, id, object_surface, &entry)) {
+                    entry.id   = id;
                     entry.used = true;
 
                     return;
@@ -497,6 +675,141 @@ namespace {
         commit_surface(peer, target);
     }
 
+    void handle_seat(client& peer, u32 opcode, wl::reader& arguments, object& entry) {
+        seat& target = *static_cast<seat*>(entry.data);
+
+        if (opcode == 1) {
+            const u32 id = arguments.get_u32();
+
+            for (keyboard& entry_keyboard : peer.keyboards) {
+                if (entry_keyboard.id != 0)
+                    continue;
+
+                entry_keyboard.id = id;
+
+                if (create_object(peer, id, object_keyboard, &entry_keyboard) == nullptr)
+                    return;
+
+                target.keyboard_id = id;
+
+                // Format 0 is "no keymap"; the fd argument is ignored but the
+                // wire still carries a descriptor, so pass /dev/null.
+                const int null_fd = open("/dev/null", O_RDONLY);
+
+                wl::writer message;
+
+                message.begin(id, 0);
+                message.put_u32(0);
+                message.put_u32(0);
+                message.put_u32(0);
+                send_event_with_fd(peer, message, null_fd);
+                close(null_fd);
+
+                return;
+            }
+        }
+
+        if (opcode == 3)
+            destroy_object(peer, entry.id);
+    }
+
+    void handle_keyboard(client& peer, u32 opcode, object& entry) {
+        keyboard& target = *static_cast<keyboard*>(entry.data);
+
+        if (opcode != 0)
+            return;
+
+        destroy_object(peer, entry.id);
+
+        target = keyboard{};
+    }
+
+    void handle_xdg_base(client& peer, u32 opcode, wl::reader& arguments) {
+        if (opcode == 0) {
+            destroy_object(peer, arguments.get_u32());
+
+            return;
+        }
+
+        if (opcode != 2)
+            return;
+
+        const u32 id         = arguments.get_u32();
+        const u32 surface_id = arguments.get_u32();
+
+        object* surface_entry = find_object(peer, surface_id);
+
+        if (surface_entry == nullptr || surface_entry->type != object_surface)
+            return;
+
+        for (xdg_surface& entry : peer.xdg_surfaces) {
+            if (entry.id != 0)
+                continue;
+
+            entry.id            = id;
+            entry.surface       = static_cast<surface*>(surface_entry->data);
+            entry.surface->role = &entry;
+
+            (void) create_object(peer, id, object_xdg_surface, &entry);
+
+            return;
+        }
+    }
+
+    void handle_xdg_surface(client& peer, u32 opcode, wl::reader& arguments,
+                            object& entry) {
+        xdg_surface& target = *static_cast<xdg_surface*>(entry.data);
+
+        if (opcode == 0) {
+            destroy_object(peer, entry.id);
+
+            if (target.surface != nullptr)
+                target.surface->role = nullptr;
+
+            target = xdg_surface{};
+
+            return;
+        }
+
+        if (opcode == 1) {
+            const u32 id = arguments.get_u32();
+
+            for (xdg_toplevel& toplevel : peer.xdg_toplevels) {
+                if (toplevel.id != 0)
+                    continue;
+
+                toplevel.id             = id;
+                toplevel.xdg_surface_id = target.id;
+                target.toplevel_id      = id;
+
+                (void) create_object(peer, id, object_xdg_toplevel, &toplevel);
+                send_xdg_configure(peer, target);
+
+                return;
+            }
+
+            return;
+        }
+
+        if (opcode == 4)
+            target.configured = true;
+    }
+
+    void handle_xdg_toplevel(client& peer, u32 opcode, wl::reader& arguments,
+                             object& entry) {
+        xdg_toplevel& target = *static_cast<xdg_toplevel*>(entry.data);
+
+        if (opcode == 0) {
+            destroy_object(peer, entry.id);
+
+            target = xdg_toplevel{};
+
+            return;
+        }
+
+        (void) arguments;
+    }
+
     void handle_message(client& peer, const wl::message_header& header, const u8* payload,
                         usz payload_size) {
         wl::reader arguments(payload, payload_size);
@@ -533,6 +846,21 @@ namespace {
                 *target = buffer{};
             }
 
+            break;
+        case object_seat:
+            handle_seat(peer, header.opcode, arguments, *entry);
+            break;
+        case object_keyboard:
+            handle_keyboard(peer, header.opcode, *entry);
+            break;
+        case object_xdg_base:
+            handle_xdg_base(peer, header.opcode, arguments);
+            break;
+        case object_xdg_surface:
+            handle_xdg_surface(peer, header.opcode, arguments, *entry);
+            break;
+        case object_xdg_toplevel:
+            handle_xdg_toplevel(peer, header.opcode, arguments, *entry);
             break;
         default:
             break;
@@ -764,10 +1092,11 @@ namespace {
 #endif
     }
 
-    int run(const char* socket_path) {
+    int run(const char* socket_path, bool inject_key) {
         memset(&state, 0, sizeof state);
 
-        state.gfx.fd = -1;
+        state.gfx.fd     = -1;
+        state.inject_key = inject_key;
 
         for (client& peer : state.clients) {
             peer.fd = -1;
@@ -866,7 +1195,16 @@ extern "C" int main(int argc, char** argv) {
 #else
 int main(int argc, char** argv) {
 #endif
-    const char* path = argc > 1 ? argv[1] : "/tmp/wayland-0";
+    const char* path = "/tmp/wayland-0";
 
-    return run(path);
+    bool inject = false;
+
+    for (int index = 1; index < argc; ++index) {
+        if (strcmp(argv[index], "--inject-key") == 0)
+            inject = true;
+        else
+            path = argv[index];
+    }
+
+    return run(path, inject);
 }

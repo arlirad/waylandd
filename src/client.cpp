@@ -1,6 +1,6 @@
 // Minimal Wayland client for the compositor smoke test: bind the
-// compositor and shm globals, hand a shared-memory rectangle to the server,
-// commit it and wait for the buffer release and frame callback.
+// compositor, shm and seat globals, map an xdg-toplevel window from a
+// shared-memory rectangle, wait for a key event, and exit.
 
 // clang-format off
 // <sys/socket.h> pulls the Astia syscall ABI, whose PROT_*/MS_* enumerators
@@ -23,13 +23,18 @@ namespace {
     using wl::u8;
     using wl::usz;
 
-    constexpr u32 registry_id   = 2;
-    constexpr u32 compositor_id = 3;
-    constexpr u32 shm_id        = 4;
-    constexpr u32 pool_id       = 5;
-    constexpr u32 buffer_id     = 6;
-    constexpr u32 surface_id    = 7;
-    constexpr u32 callback_id   = 8;
+    constexpr u32 registry_id    = 2;
+    constexpr u32 compositor_id  = 3;
+    constexpr u32 shm_id         = 4;
+    constexpr u32 seat_id        = 5;
+    constexpr u32 xdg_base_id    = 6;
+    constexpr u32 keyboard_id    = 7;
+    constexpr u32 pool_id        = 8;
+    constexpr u32 buffer_id      = 9;
+    constexpr u32 surface_id     = 10;
+    constexpr u32 xdg_surface_id = 11;
+    constexpr u32 toplevel_id    = 12;
+    constexpr u32 callback_id    = 13;
 
     constexpr u32 rectangle_width  = 64;
     constexpr u32 rectangle_height = 64;
@@ -38,8 +43,25 @@ namespace {
 
     constexpr u32 global_compositor = 1;
     constexpr u32 global_shm        = 2;
+    constexpr u32 global_seat       = 3;
+    constexpr u32 global_xdg        = 4;
 
     constexpr u32 format_xrgb8888 = 1;
+
+    struct client_state {
+        int  fd;
+        u8   input[4096];
+        usz  input_length;
+        bool have_compositor;
+        bool have_shm;
+        bool have_seat;
+        bool have_xdg;
+        bool configured;
+        bool released;
+        bool done;
+        bool key_seen;
+        u32  configure_serial;
+    };
 
     bool write_all(int fd, const void* data, usz size) {
         const u8* bytes = static_cast<const u8*>(data);
@@ -124,67 +146,18 @@ namespace {
         message.put_u32(id);
         (void) send_message(fd, message);
     }
-} // namespace
 
-#ifdef WAYLAND_CROSS
-// A freestanding C++ main is not special, so crt0 needs the C name.
-extern "C" int main(int argc, char** argv) {
-#else
-int main(int argc, char** argv) {
-#endif
-    const char* path = argc > 1 ? argv[1] : "/tmp/wayland-0";
-
-    const int fd = connect_socket(path);
-
-    if (fd < 0) {
-        printf("client: connect failed\n");
-
-        return 1;
-    }
-
-    {
-        wl::writer message;
-
-        message.begin(1, 1);
-        message.put_u32(registry_id);
-        (void) send_message(fd, message);
-    }
-
-    bool have_compositor = false;
-    bool have_shm        = false;
-    u8   input[4096];
-    usz  input_length = 0;
-
-    while (!have_compositor || !have_shm) {
-        struct pollfd descriptor {
-            fd, POLLIN, 0
-        };
-
-        if (poll(&descriptor, 1, 5000) <= 0) {
-            printf("client: registry timeout\n");
-
-            return 1;
-        }
-
-        const long received =
-            recv(fd, input + input_length, sizeof input - input_length, 0);
-        if (received <= 0) {
-            printf("client: registry closed\n");
-
-            return 1;
-        }
-
-        input_length += static_cast<usz>(received);
-
+    void process(client_state& client) {
         usz consumed = 0;
 
-        while (input_length - consumed >= wl::header_size) {
-            const wl::message_header header = wl::header_of(input + consumed);
+        while (client.input_length - consumed >= wl::header_size) {
+            const wl::message_header header = wl::header_of(client.input + consumed);
 
-            if (header.size < wl::header_size || header.size > input_length - consumed)
+            if (header.size < wl::header_size ||
+                header.size > client.input_length - consumed)
                 break;
 
-            wl::reader arguments(input + consumed + wl::header_size,
+            wl::reader arguments(client.input + consumed + wl::header_size,
                                  header.size - wl::header_size);
 
             if (header.object == registry_id && header.opcode == 0) {
@@ -196,29 +169,127 @@ int main(int argc, char** argv) {
 
                 if (name == global_compositor &&
                     strcmp(interface, "wl_compositor") == 0) {
-                    bind_global(fd, name, interface, version < 1 ? version : 1,
-                                compositor_id);
+                    bind_global(client.fd, name, interface, 1, compositor_id);
 
-                    have_compositor = true;
+                    client.have_compositor = true;
                 }
                 else if (name == global_shm && strcmp(interface, "wl_shm") == 0) {
-                    bind_global(fd, name, interface, 1, shm_id);
+                    bind_global(client.fd, name, interface, 1, shm_id);
 
-                    have_shm = true;
+                    client.have_shm = true;
                 }
+                else if (name == global_seat && strcmp(interface, "wl_seat") == 0) {
+                    bind_global(client.fd, name, interface, 1, seat_id);
+
+                    client.have_seat = true;
+                }
+                else if (name == global_xdg && strcmp(interface, "xdg_wm_base") == 0) {
+                    bind_global(client.fd, name, interface, 1, xdg_base_id);
+
+                    client.have_xdg = true;
+                }
+            }
+            else if (header.object == xdg_surface_id && header.opcode == 0) {
+                client.configure_serial = arguments.get_u32();
+                client.configured       = true;
+            }
+            else if (header.object == buffer_id && header.opcode == 0) {
+                client.released = true;
+            }
+            else if (header.object == callback_id && header.opcode == 0) {
+                client.done = true;
+            }
+            else if (header.object == keyboard_id && header.opcode == 3) {
+                client.key_seen = true;
             }
 
             consumed += header.size;
         }
 
         if (consumed != 0) {
-            memmove(input, input + consumed, input_length - consumed);
+            memmove(client.input, client.input + consumed,
+                    client.input_length - consumed);
 
-            input_length -= consumed;
+            client.input_length -= consumed;
         }
     }
 
-    const int shm_fd = shm_open("/wayland-compositor-test", O_CREAT | O_RDWR, 0600);
+    bool receive(client_state& client) {
+        struct pollfd descriptor {
+            client.fd, POLLIN, 0
+        };
+
+        if (poll(&descriptor, 1, 5000) <= 0)
+            return false;
+
+        const long received = recv(client.fd, client.input + client.input_length,
+                                   sizeof client.input - client.input_length, 0);
+        if (received <= 0)
+            return false;
+
+        client.input_length += static_cast<usz>(received);
+
+        process(client);
+
+        return true;
+    }
+
+    bool registry_ready(const client_state& client) {
+        return client.have_compositor && client.have_shm && client.have_seat &&
+               client.have_xdg;
+    }
+} // namespace
+
+#ifdef WAYLAND_CROSS
+// A freestanding C++ main is not special, so crt0 needs the C name.
+extern "C" int main(int argc, char** argv) {
+#else
+int main(int argc, char** argv) {
+#endif
+    const char* path = argc > 1 ? argv[1] : "/tmp/wayland-0";
+
+    bool expect_key = false;
+
+    for (int index = 2; index < argc; ++index) {
+        if (strcmp(argv[index], "--expect-key") == 0)
+            expect_key = true;
+    }
+
+    client_state client{};
+
+    client.fd = connect_socket(path);
+
+    if (client.fd < 0) {
+        printf("client: connect failed\n");
+
+        return 1;
+    }
+
+    {
+        wl::writer message;
+
+        message.begin(1, 1);
+        message.put_u32(registry_id);
+        (void) send_message(client.fd, message);
+    }
+
+    while (!registry_ready(client)) {
+        if (!receive(client)) {
+            printf("client: registry timeout\n");
+
+            return 1;
+        }
+    }
+
+    {
+        wl::writer message;
+
+        message.begin(seat_id, 1);
+        message.put_u32(keyboard_id);
+        (void) send_message(client.fd, message);
+    }
+
+    const int shm_fd = shm_open("/waylandd-client", O_CREAT | O_RDWR, 0600);
 
     if (shm_fd < 0 || ftruncate(shm_fd, rectangle_bytes) != 0) {
         printf("client: shm failed\n");
@@ -249,7 +320,7 @@ int main(int argc, char** argv) {
         message.put_u32(pool_id);
         message.put_u32(0);
         message.put_u32(rectangle_bytes);
-        (void) send_message(fd, message, shm_fd);
+        (void) send_message(client.fd, message, shm_fd);
     }
 
     {
@@ -262,7 +333,7 @@ int main(int argc, char** argv) {
         message.put_u32(rectangle_height);
         message.put_u32(rectangle_stride);
         message.put_u32(format_xrgb8888);
-        (void) send_message(fd, message);
+        (void) send_message(client.fd, message);
     }
 
     {
@@ -270,7 +341,48 @@ int main(int argc, char** argv) {
 
         message.begin(compositor_id, 0);
         message.put_u32(surface_id);
-        (void) send_message(fd, message);
+        (void) send_message(client.fd, message);
+    }
+
+    {
+        wl::writer message;
+
+        message.begin(xdg_base_id, 2);
+        message.put_u32(xdg_surface_id);
+        message.put_u32(surface_id);
+        (void) send_message(client.fd, message);
+    }
+
+    {
+        wl::writer message;
+
+        message.begin(xdg_surface_id, 1);
+        message.put_u32(toplevel_id);
+        (void) send_message(client.fd, message);
+    }
+
+    // The initial empty commit asks for the first configure.
+    {
+        wl::writer message;
+
+        message.begin(surface_id, 6);
+        (void) send_message(client.fd, message);
+    }
+
+    while (!client.configured) {
+        if (!receive(client)) {
+            printf("client: configure timeout\n");
+
+            return 1;
+        }
+    }
+
+    {
+        wl::writer message;
+
+        message.begin(xdg_surface_id, 4);
+        message.put_u32(client.configure_serial);
+        (void) send_message(client.fd, message);
     }
 
     {
@@ -278,7 +390,7 @@ int main(int argc, char** argv) {
 
         message.begin(surface_id, 3);
         message.put_u32(callback_id);
-        (void) send_message(fd, message);
+        (void) send_message(client.fd, message);
     }
 
     {
@@ -288,7 +400,7 @@ int main(int argc, char** argv) {
         message.put_u32(buffer_id);
         message.put_u32(0);
         message.put_u32(0);
-        (void) send_message(fd, message);
+        (void) send_message(client.fd, message);
     }
 
     {
@@ -299,72 +411,30 @@ int main(int argc, char** argv) {
         message.put_u32(0);
         message.put_u32(rectangle_width);
         message.put_u32(rectangle_height);
-        (void) send_message(fd, message);
+        (void) send_message(client.fd, message);
     }
 
     {
         wl::writer message;
 
         message.begin(surface_id, 6);
-        (void) send_message(fd, message);
+        (void) send_message(client.fd, message);
     }
 
-    bool released = false;
-    bool done     = false;
-
-    while (!released || !done) {
-        struct pollfd descriptor {
-            fd, POLLIN, 0
-        };
-
-        if (poll(&descriptor, 1, 5000) <= 0) {
+    while (!client.released || !client.done || (expect_key && !client.key_seen)) {
+        if (!receive(client)) {
             printf("client: present timeout\n");
 
             return 1;
         }
-
-        const long received =
-            recv(fd, input + input_length, sizeof input - input_length, 0);
-        if (received <= 0)
-            break;
-
-        input_length += static_cast<usz>(received);
-
-        usz consumed = 0;
-
-        while (input_length - consumed >= wl::header_size) {
-            const wl::message_header header = wl::header_of(input + consumed);
-
-            if (header.size < wl::header_size || header.size > input_length - consumed)
-                break;
-
-            if (header.object == buffer_id && header.opcode == 0)
-                released = true;
-            else if (header.object == callback_id && header.opcode == 0)
-                done = true;
-
-            consumed += header.size;
-        }
-
-        if (consumed != 0) {
-            memmove(input, input + consumed, input_length - consumed);
-
-            input_length -= consumed;
-        }
-    }
-
-    if (!released || !done) {
-        printf("client: missing release or frame callback\n");
-
-        return 1;
     }
 
     printf("CLIENT_OK\n");
 
     munmap(pixels, rectangle_bytes);
     close(shm_fd);
-    close(fd);
-    shm_unlink("/wayland-compositor-test");
+    close(client.fd);
+    shm_unlink("/waylandd-client");
 
     return 0;
 }
