@@ -2,13 +2,31 @@
 
 #include <stdint.h>
 
-// The input seam.  A source reports key events to the compositor; the
+// The input seam.  A source reports normalized events to the compositor; the
 // compositor owns focus and decides which client receives them.
 
 namespace platform {
     struct key_event {
         uint32_t key;
         uint32_t pressed;
+    };
+
+    struct pointer_event {
+        int32_t  dx;
+        int32_t  dy;
+        int32_t  wheel;
+        uint32_t buttons;
+    };
+
+    enum class input_kind : uint8_t {
+        key,
+        pointer,
+    };
+
+    struct input_event {
+        input_kind    kind;
+        key_event     key;
+        pointer_event pointer;
     };
 
     class input_source {
@@ -29,6 +47,6 @@ namespace platform {
         }
 
         /// Non-blocking: true when an event was written to `event`.
-        virtual bool next(key_event& event) = 0;
+        virtual bool next(input_event& event) = 0;
     };
 } // namespace platform
