@@ -64,6 +64,15 @@ namespace {
     constexpr u32 format_xrgb8888 = 1;
     constexpr u32 format_argb8888 = 2;
 
+    struct rect {
+        u32 x;
+        u32 y;
+        u32 width;
+        u32 height;
+    };
+
+    constexpr u32 max_damage = 8;
+
     struct object {
         u32   id;
         u32   type;
@@ -169,6 +178,9 @@ namespace {
         u32                     canvas_pitch;
         u32                     next_z;
         bool                    dirty;
+        bool                    present_pending;
+        rect                    damage[max_damage];
+        u32                     damage_count;
     };
 
     server_state state;
@@ -389,6 +401,8 @@ namespace {
     }
 
     void deliver_input();
+    void damage_surface(const surface& item);
+    void damage_cursor();
 
     void commit_surface(client& peer, surface& target) {
         // An xdg surface is not allowed to show anything before the client
@@ -397,6 +411,8 @@ namespace {
             return;
 
         if (target.attached != nullptr) {
+            damage_surface(target);
+
             if (target.current != nullptr && target.current != target.attached)
                 send_buffer_release(peer, target.current->id);
 
@@ -406,7 +422,7 @@ namespace {
 
         // Cursor surfaces are drawn by compose(), not mapped as windows.
         if (state.cursor == &target) {
-            state.dirty = true;
+            damage_cursor();
 
             return;
         }
@@ -447,74 +463,115 @@ namespace {
             deliver_input();
         }
 
-        state.dirty = true;
+        damage_surface(target);
     }
 
-    void draw_surface(surface& item, u32 x, u32 y) {
-        if (item.current == nullptr || x >= state.canvas_width ||
+    rect intersect(const rect& left, const rect& right) {
+        const u32 x           = left.x > right.x ? left.x : right.x;
+        const u32 y           = left.y > right.y ? left.y : right.y;
+        const u32 right_edge  = (left.x + left.width) < (right.x + right.width)
+                                    ? left.x + left.width
+                                    : right.x + right.width;
+        const u32 bottom_edge = (left.y + left.height) < (right.y + right.height)
+                                    ? left.y + left.height
+                                    : right.y + right.height;
+
+        if (right_edge <= x || bottom_edge <= y)
+            return rect{};
+
+        return rect{x, y, right_edge - x, bottom_edge - y};
+    }
+
+    rect unite(const rect& left, const rect& right) {
+        if (left.width == 0 || left.height == 0)
+            return right;
+
+        if (right.width == 0 || right.height == 0)
+            return left;
+
+        const u32 x           = left.x < right.x ? left.x : right.x;
+        const u32 y           = left.y < right.y ? left.y : right.y;
+        const u32 right_edge  = (left.x + left.width) > (right.x + right.width)
+                                    ? left.x + left.width
+                                    : right.x + right.width;
+        const u32 bottom_edge = (left.y + left.height) > (right.y + right.height)
+                                    ? left.y + left.height
+                                    : right.y + right.height;
+
+        return rect{x, y, right_edge - x, bottom_edge - y};
+    }
+
+    void damage_add(u32 x, u32 y, u32 width, u32 height) {
+        if (width == 0 || height == 0 || x >= state.canvas_width ||
             y >= state.canvas_height)
+            return;
+
+        if (x + width > state.canvas_width)
+            width = state.canvas_width - x;
+
+        if (y + height > state.canvas_height)
+            height = state.canvas_height - y;
+
+        const rect added{x, y, width, height};
+
+        state.dirty = true;
+
+        if (state.damage_count < max_damage) {
+            state.damage[state.damage_count++] = added;
+
+            return;
+        }
+
+        // Coalesce everything into one bounding box rather than losing a
+        // region: correctness first, overdraw later.
+        rect merged = state.damage[0];
+
+        for (u32 index = 1; index < state.damage_count; ++index) {
+            merged = unite(merged, state.damage[index]);
+        }
+
+        state.damage[0]    = unite(merged, added);
+        state.damage_count = 1;
+    }
+
+    void damage_surface(const surface& item) {
+        if (item.current != nullptr)
+            damage_add(item.x, item.y, item.current->width, item.current->height);
+    }
+
+    void damage_cursor() {
+        if (state.cursor != nullptr && state.cursor->current != nullptr)
+            damage_add(state.pointer_x, state.pointer_y, state.cursor->current->width,
+                       state.cursor->current->height);
+    }
+
+    void draw_surface(surface& item, u32 x, u32 y, const rect& clip) {
+        if (item.current == nullptr)
             return;
 
         const buffer& source = *item.current;
 
-        const u8* from =
-            reinterpret_cast<const u8*>(source.owner->mapping) + source.offset;
+        const rect area = intersect(rect{x, y, source.width, source.height}, clip);
+
+        if (area.width == 0 || area.height == 0)
+            return;
+
+        const u8* from = reinterpret_cast<const u8*>(source.owner->mapping) +
+                         source.offset + static_cast<usz>(area.y - y) * source.stride +
+                         (area.x - x) * 4;
 
         u32* const pixels = state.canvas;
 
         const u32 words = state.canvas_pitch / 4;
 
-        const u32 rows = source.height < state.canvas_height - y
-                             ? source.height
-                             : state.canvas_height - y;
-        const u32 columns =
-            source.width < state.canvas_width - x ? source.width : state.canvas_width - x;
-
-        for (u32 row = 0; row < rows; ++row) {
-            memcpy(pixels + static_cast<usz>(y + row) * words + x,
+        for (u32 row = 0; row < area.height; ++row) {
+            memcpy(pixels + static_cast<usz>(area.y + row) * words + area.x,
                    from + static_cast<usz>(row) * source.stride,
-                   static_cast<usz>(columns) * 4);
+                   static_cast<usz>(area.width) * 4);
         }
     }
 
-    void compose() {
-        if (!state.dirty || state.canvas == nullptr)
-            return;
-
-        state.dirty = false;
-
-        u32* pixels = state.canvas;
-
-        const u32 words = state.canvas_pitch / 4;
-
-        for (u32 row = 0; row < state.canvas_height; ++row) {
-            for (u32 column = 0; column < words; ++column) {
-                pixels[static_cast<usz>(row) * words + column] = 0x00202020;
-            }
-        }
-
-        for (u32 z = 0; z < state.next_z; ++z) {
-            for (client& peer : state.clients) {
-                for (surface& item : peer.surfaces) {
-                    if (!item.mapped || item.z != z)
-                        continue;
-
-                    draw_surface(item, item.x, item.y);
-                }
-            }
-        }
-
-        if (state.cursor != nullptr)
-            draw_surface(*state.cursor, state.pointer_x, state.pointer_y);
-
-        platform::frame_view frame{reinterpret_cast<const u8*>(state.canvas),
-                                   state.canvas_width, state.canvas_height,
-                                   state.canvas_pitch, state.display->mode().format};
-
-        if (state.display->present(frame))
-            report("compositor: presented %ux%u\n", state.canvas_width,
-                   state.canvas_height);
-
+    void deliver_callbacks() {
         for (client& peer : state.clients) {
             for (surface& item : peer.surfaces) {
                 if (!item.mapped || item.frame_callback == 0)
@@ -525,6 +582,60 @@ namespace {
                 item.frame_callback = 0;
             }
         }
+    }
+
+    void compose() {
+        if (!state.dirty || state.canvas == nullptr || state.display->busy())
+            return;
+
+        if (state.damage_count == 0)
+            damage_add(0, 0, state.canvas_width, state.canvas_height);
+
+        u32* const pixels = state.canvas;
+
+        const u32 words = state.canvas_pitch / 4;
+
+        for (u32 index = 0; index < state.damage_count; ++index) {
+            const rect area = state.damage[index];
+
+            for (u32 row = 0; row < area.height; ++row) {
+                for (u32 column = 0; column < area.width; ++column) {
+                    pixels[static_cast<usz>(area.y + row) * words + area.x + column] =
+                        0x00202020;
+                }
+            }
+
+            for (u32 z = 0; z < state.next_z; ++z) {
+                for (client& peer : state.clients) {
+                    for (surface& item : peer.surfaces) {
+                        if (!item.mapped || item.z != z)
+                            continue;
+
+                        draw_surface(item, item.x, item.y, area);
+                    }
+                }
+            }
+
+            if (state.cursor != nullptr)
+                draw_surface(*state.cursor, state.pointer_x, state.pointer_y, area);
+        }
+
+        platform::frame_view frame{reinterpret_cast<const u8*>(state.canvas),
+                                   state.canvas_width, state.canvas_height,
+                                   state.canvas_pitch, state.display->mode().format};
+
+        if (!state.display->present(frame))
+            return;
+
+        report("compositor: presented %ux%u\n", state.canvas_width, state.canvas_height);
+
+        state.dirty        = false;
+        state.damage_count = 0;
+
+        if (state.display->busy())
+            state.present_pending = true;
+        else
+            deliver_callbacks();
     }
 
     void deliver_input() {
@@ -543,6 +654,8 @@ namespace {
                 continue;
             }
 
+            damage_cursor();
+
             const long x = static_cast<long>(state.pointer_x) + event.pointer.dx;
             const long y = static_cast<long>(state.pointer_y) + event.pointer.dy;
 
@@ -554,6 +667,8 @@ namespace {
                 y < 0                                         ? 0
                 : y >= static_cast<long>(state.canvas_height) ? state.canvas_height - 1
                                                               : y);
+
+            damage_cursor();
 
             for (pointer& entry : state.focused->pointers) {
                 send_pointer_motion(*state.focused, entry);
@@ -781,6 +896,7 @@ namespace {
             if (state.cursor == &target)
                 state.cursor = nullptr;
 
+            damage_surface(target);
             destroy_object(peer, entry.id);
 
             target = surface{};
@@ -920,6 +1036,8 @@ namespace {
                 cursor = static_cast<surface*>(cursor_entry->data);
         }
 
+        damage_cursor();
+
         if (cursor != nullptr && cursor->mapped) {
             cursor->mapped = false;
 
@@ -930,6 +1048,8 @@ namespace {
         }
 
         state.cursor = cursor;
+
+        damage_cursor();
     }
 
     void handle_xdg_base(client& peer, u32 opcode, wl::reader& arguments) {
@@ -1093,6 +1213,8 @@ namespace {
         for (surface& item : peer.surfaces) {
             if (state.cursor == &item)
                 state.cursor = nullptr;
+
+            damage_surface(item);
         }
 
         for (pool& entry : peer.pools) {
@@ -1222,11 +1344,12 @@ namespace {
         bool running = true;
 
         while (running) {
-            platform::poll_item items[2 + max_clients]{};
+            platform::poll_item items[3 + max_clients]{};
             client*             owners[max_clients]{};
 
-            u32 count       = 1;
-            u32 input_index = 0;
+            u32 count        = 1;
+            u32 input_index  = 0;
+            u32 output_index = 0;
 
             items[0].fd = state.listen_fd;
 
@@ -1248,6 +1371,14 @@ namespace {
                 ++count;
             }
 
+            const int output_fd = state.display != nullptr ? state.display->fd() : -1;
+            if (output_fd >= 0) {
+                output_index    = count;
+                items[count].fd = output_fd;
+
+                ++count;
+            }
+
             const int ready = platform::wait(items, count);
             if (ready < 0)
                 break;
@@ -1256,7 +1387,7 @@ namespace {
                 (void) accept_client();
 
             for (u32 index = 1; index < count; ++index) {
-                if (index == input_index)
+                if (index == input_index || index == output_index)
                     continue;
 
                 if (!items[index].readable)
@@ -1268,6 +1399,16 @@ namespace {
 
             if (input_index != 0 && items[input_index].readable)
                 deliver_input();
+
+            if (output_index != 0 && items[output_index].readable) {
+                state.display->complete();
+
+                if (state.present_pending) {
+                    state.present_pending = false;
+
+                    deliver_callbacks();
+                }
+            }
 
             // A failed send marks the peer broken instead of tearing it down
             // inside a protocol handler.

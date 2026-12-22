@@ -16,6 +16,15 @@ namespace backend {
             return _mode;
         }
 
+        int fd() const override {
+            return _fd;
+        }
+
+        bool busy() const override {
+            return _pending;
+        }
+
+        void complete() override;
         bool present(const platform::frame_view& frame) override;
         void stop() override;
 
@@ -25,5 +34,6 @@ namespace backend {
         uint32_t               _buffer_handle = 0;
         void*                  _mapping       = nullptr;
         size_t                 _mapping_size  = 0;
+        bool                   _pending       = false;
     };
 } // namespace backend

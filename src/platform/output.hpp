@@ -33,7 +33,20 @@ namespace platform {
         /// Mode reported by the last start().
         virtual display_mode mode() const = 0;
 
-        /// Show one frame.  May block until the device is ready for it.
+        /// Pollable descriptor for presentation events, or -1.
+        virtual int fd() const {
+            return -1;
+        }
+
+        /// True while a presented frame has not completed yet.
+        virtual bool busy() const {
+            return false;
+        }
+
+        /// Consume one presentation event.
+        virtual void complete() {}
+
+        /// Show one frame.  May queue it and complete asynchronously.
         virtual bool present(const frame_view& frame) = 0;
 
         /// Release the device.

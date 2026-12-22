@@ -84,7 +84,7 @@ namespace backend {
     }
 
     bool gfx_output::present(const platform::frame_view& frame) {
-        if (_mapping == nullptr || frame.pixels == nullptr)
+        if (_mapping == nullptr || frame.pixels == nullptr || _pending)
             return false;
 
         const uint32_t rows = frame.height < _mode.height ? frame.height : _mode.height;
@@ -103,7 +103,7 @@ namespace backend {
         gfx_flip flip{};
 
         flip.buffer.handle = _buffer_handle;
-        flip.flags         = GFX_FLIP_BLOCK;
+        flip.flags         = GFX_FLIP_EVENT;
 
         if (ioctl(_fd, GFX_IOCTL_PAGE_FLIP, &flip) < 0) {
             printf("compositor: page flip failed\n");
@@ -111,10 +111,25 @@ namespace backend {
             return false;
         }
 
+        _pending = true;
+
         return true;
     }
 
+    void gfx_output::complete() {
+        if (!_pending)
+            return;
+
+        gfx_event event{};
+
+        if (read(_fd, &event, sizeof event) == static_cast<long>(sizeof event))
+            _pending = false;
+    }
+
     void gfx_output::stop() {
+        // The plane may still be reading the mapping: finish the flip first.
+        complete();
+
         if (_mapping != nullptr)
             munmap(_mapping, _mapping_size);
 
