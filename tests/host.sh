@@ -10,9 +10,14 @@ cxx=${CXX:-clang++}
 mkdir -p "$build"
 
 "$cxx" -std=c++20 -DWAYLAND_HOST_TEST -I"$root/src" -O1 -g \
-    "$root/src/compositor.cpp" -o "$build/compositor"
+    "$root/src/core/display.cpp" \
+    "$root/src/platform/unix.cpp" \
+    "$root/src/backends/output/headless_output.cpp" \
+    "$root/src/backends/input/fake_input.cpp" \
+    "$root/src/app/main.cpp" \
+    -o "$build/compositor"
 "$cxx" -std=c++20 -I"$root/src" -O1 -g \
-    "$root/src/client.cpp" -o "$build/client"
+    "$root/tests/client.cpp" -o "$build/client"
 
 socket=$build/wayland-0
 

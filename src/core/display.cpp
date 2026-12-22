@@ -1,31 +1,22 @@
-// A minimal Wayland compositor for Astia's /dev/gfx display.
+// The Wayland server core.
 //
-// It implements the core server objects a first client needs: wl_display,
-// wl_registry, wl_callback, wl_compositor, wl_surface, wl_shm, wl_shm_pool and
-// wl_buffer.  Surfaces are presented by copying their shared-memory pixels
-// into a /dev/gfx scanout buffer and flipping it at vertical blank.
+// It implements the server objects a first client needs: wl_display,
+// wl_registry, wl_callback, wl_compositor, wl_surface, wl_shm, wl_shm_pool,
+// wl_buffer, wl_seat/wl_keyboard and xdg_wm_base/xdg_surface/xdg_toplevel.
+// The operating system stays behind platform's seams: presentation through
+// platform::output and key events from platform::input_source.
 
-// clang-format off
-// <sys/socket.h> pulls the Astia syscall ABI, whose PROT_*/MS_* enumerators
-// collide with the macros in <sys/mman.h>; keep socket before mman.
-#include "wire.hpp"
-#ifndef WAYLAND_HOST_TEST
-#include <astia/api/gfx.h>
-#endif
-#include <sys/ioctl.h>
-#include <sys/socket.h>
-#include <sys/un.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <poll.h>
+#include "core/display.hpp"
+
+#include "core/wire.hpp"
+#include "platform/input.hpp"
+#include "platform/output.hpp"
+#include "platform/unix.hpp"
+
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
-// clang-format on
 
 namespace {
     using wl::i32;
@@ -129,6 +120,7 @@ namespace {
     struct client {
         int          fd;
         bool         used;
+        bool         broken;
         u8           input[16384];
         u32          input_length;
         int          pending_fds[max_fds];
@@ -143,37 +135,17 @@ namespace {
         xdg_toplevel xdg_toplevels[max_xdg_toplevels];
     };
 
-    struct display_mode {
-        u32 width;
-        u32 height;
-        u32 pitch;
-        u32 format;
-    };
-
-    struct gfx_state {
-        int          fd;
-        display_mode info;
-        u32          buffer_handle;
-        void*        mapping;
-        usz          mapping_size;
-    };
-
     struct server_state {
-        int       listen_fd;
-        client    clients[max_clients];
-        u32       serial;
-        u32       active_clients;
-        bool      had_client;
-        bool      inject_key;
-        bool      injected;
-        gfx_state gfx;
+        int                     listen_fd;
+        client                  clients[max_clients];
+        u32                     serial;
+        u32                     active_clients;
+        bool                    had_client;
+        platform::output*       display;
+        platform::input_source* input;
     };
 
     server_state state;
-
-#ifdef WAYLAND_HOST_TEST
-    u8 host_frame[640 * 480 * 4];
-#endif
 
     void report(const char* format, ...) {
         va_list arguments;
@@ -184,32 +156,13 @@ namespace {
         fflush(stdout);
     }
 
-    bool write_all(int fd, const void* data, usz size) {
-        const u8* bytes = static_cast<const u8*>(data);
-
-        while (size != 0) {
-            const long written = send(fd, bytes, size, 0);
-            if (written <= 0) {
-                if (written < 0 && errno == EINTR)
-                    continue;
-
-                return false;
-            }
-
-            bytes += written;
-            size -= static_cast<usz>(written);
-        }
-
-        return true;
-    }
-
     void send_event(client& peer, wl::writer& message) {
         usz size = 0;
 
         const u8* data = message.finish(size);
 
-        if (!write_all(peer.fd, data, size))
-            peer.used = false;
+        if (!platform::send_bytes(peer.fd, data, size))
+            peer.broken = true;
     }
 
     void send_event_with_fd(client& peer, wl::writer& message, int passed_fd) {
@@ -217,29 +170,8 @@ namespace {
 
         const u8* data = message.finish(size);
 
-        struct iovec vector {
-            const_cast<u8*>(data), size
-        };
-
-        struct msghdr header {};
-
-        char control[CMSG_SPACE(sizeof(int))] = {};
-
-        header.msg_iov        = &vector;
-        header.msg_iovlen     = 1;
-        header.msg_control    = control;
-        header.msg_controllen = sizeof control;
-
-        struct cmsghdr* cmsg = CMSG_FIRSTHDR(&header);
-
-        cmsg->cmsg_level = SOL_SOCKET;
-        cmsg->cmsg_type  = SCM_RIGHTS;
-        cmsg->cmsg_len   = CMSG_LEN(sizeof(int));
-
-        memcpy(CMSG_DATA(cmsg), &passed_fd, sizeof passed_fd);
-
-        if (sendmsg(peer.fd, &header, 0) != static_cast<long>(size))
-            peer.used = false;
+        if (!platform::send_bytes_with_fd(peer.fd, data, size, passed_fd))
+            peer.broken = true;
     }
 
     void send_keyboard_key(client& peer, keyboard& target, u32 key, u32 pressed) {
@@ -368,41 +300,13 @@ namespace {
         }
     }
 
-    bool gfx_present(buffer& source) {
-        const gfx_state& display = state.gfx;
-
-        if (display.mapping == nullptr)
-            return false;
-
-        const u32 rows =
-            source.height < display.info.height ? source.height : display.info.height;
-        const u32 columns =
-            source.width < display.info.width ? source.width * 4 : display.info.pitch;
-
-        for (u32 row = 0; row < rows; ++row) {
-            const u8* from = reinterpret_cast<const u8*>(source.owner->mapping) +
-                             source.offset + static_cast<usz>(row) * source.stride;
-            u8* to = static_cast<u8*>(display.mapping) +
-                     static_cast<usz>(row) * display.info.pitch;
-
-            memcpy(to, from, columns < source.stride ? columns : source.stride);
-        }
-
-#ifndef WAYLAND_HOST_TEST
-        gfx_flip flip{};
-
-        flip.buffer.handle = display.buffer_handle;
-        flip.flags         = GFX_FLIP_BLOCK;
-
-        if (ioctl(display.fd, GFX_IOCTL_PAGE_FLIP, &flip) < 0) {
-            report("compositor: page flip failed: %d\n", errno);
-
-            return false;
-        }
-#endif
-
-        return true;
+    platform::frame_view view_of(const buffer& source) {
+        return platform::frame_view{
+            reinterpret_cast<const u8*>(source.owner->mapping) + source.offset,
+            source.width, source.height, source.stride, source.format};
     }
+
+    void deliver_input(client& peer);
 
     void commit_surface(client& peer, surface& target) {
         if (target.attached == nullptr)
@@ -415,7 +319,10 @@ namespace {
 
         buffer& source = *target.attached;
 
-        if (gfx_present(source)) {
+        const bool shown =
+            state.display != nullptr && state.display->present(view_of(source));
+
+        if (shown) {
             report("compositor: presented %ux%u\n", source.width, source.height);
 
             if (!target.mapped) {
@@ -438,16 +345,22 @@ namespace {
 
         target.attached = nullptr;
 
-        // Test hook: there is no real input device in the bring-up image, so
-        // the smoke test asks the compositor to deliver one key press/release
-        // once a surface has been mapped.
-        if (state.inject_key && !state.injected && target.mapped) {
-            for (keyboard& entry : peer.keyboards) {
-                send_keyboard_key(peer, entry, 16, 1);
-                send_keyboard_key(peer, entry, 16, 0);
-            }
+        if (target.mapped) {
+            state.input->set_focused(true);
+            deliver_input(peer);
+        }
+    }
 
-            state.injected = true;
+    void deliver_input(client& peer) {
+        if (state.input == nullptr)
+            return;
+
+        platform::key_event event{};
+
+        while (state.input->next(event)) {
+            for (keyboard& entry : peer.keyboards) {
+                send_keyboard_key(peer, entry, event.key, event.pressed);
+            }
         }
     }
 
@@ -561,10 +474,10 @@ namespace {
 
         --peer.pending_fd_count;
 
-        void* mapping = mmap(nullptr, size, PROT_READ, MAP_SHARED, fd, 0);
-        if (mapping == MAP_FAILED) {
-            report("compositor: shm mmap failed: %d\n", errno);
-            close(fd);
+        void* mapping = platform::map_shared(fd, size);
+        if (mapping == nullptr) {
+            report("compositor: shm mmap failed\n");
+            platform::close_fd(fd);
 
             return;
         }
@@ -582,8 +495,8 @@ namespace {
             return;
         }
 
-        munmap(mapping, size);
-        close(fd);
+        platform::unmap_shared(mapping, size);
+        platform::close_fd(fd);
     }
 
     void handle_pool(client& peer, u32 opcode, wl::reader& arguments, object& entry) {
@@ -694,7 +607,7 @@ namespace {
 
                 // Format 0 is "no keymap"; the fd argument is ignored but the
                 // wire still carries a descriptor, so pass /dev/null.
-                const int null_fd = open("/dev/null", O_RDONLY);
+                const int null_fd = platform::open_null();
 
                 wl::writer message;
 
@@ -703,7 +616,7 @@ namespace {
                 message.put_u32(0);
                 message.put_u32(0);
                 send_event_with_fd(peer, message, null_fd);
-                close(null_fd);
+                platform::close_fd(null_fd);
 
                 return;
             }
@@ -873,19 +786,19 @@ namespace {
 
         for (pool& entry : peer.pools) {
             if (entry.mapping != nullptr)
-                munmap(entry.mapping, entry.size);
+                platform::unmap_shared(entry.mapping, entry.size);
 
             if (entry.fd >= 0)
-                close(entry.fd);
+                platform::close_fd(entry.fd);
 
             entry = pool{};
         }
 
         for (u32 index = 0; index < peer.pending_fd_count; ++index) {
-            close(peer.pending_fds[index]);
+            platform::close_fd(peer.pending_fds[index]);
         }
 
-        close(peer.fd);
+        platform::close_fd(peer.fd);
 
         peer    = client{};
         peer.fd = -1;
@@ -895,41 +808,14 @@ namespace {
     }
 
     bool receive_client(client& peer) {
-        u8 control[CMSG_SPACE(sizeof(int) * max_fds)] = {};
-
-        struct iovec vector {
-            peer.input + peer.input_length, sizeof peer.input - peer.input_length
-        };
-
-        struct msghdr message {};
-
-        message.msg_iov        = &vector;
-        message.msg_iovlen     = 1;
-        message.msg_control    = control;
-        message.msg_controllen = sizeof control;
-
-        const long received = recvmsg(peer.fd, &message, 0);
-
+        const long received =
+            platform::receive(peer.fd, peer.input + peer.input_length,
+                              sizeof peer.input - peer.input_length, peer.pending_fds,
+                              max_fds, peer.pending_fd_count);
         if (received <= 0)
             return false;
 
         peer.input_length += static_cast<u32>(received);
-
-        for (struct cmsghdr* header = CMSG_FIRSTHDR(&message); header != nullptr;
-             header                 = CMSG_NXTHDR(&message, header)) {
-            if (header->cmsg_level != SOL_SOCKET || header->cmsg_type != SCM_RIGHTS)
-                continue;
-
-            const u32 count =
-                static_cast<u32>((header->cmsg_len - CMSG_LEN(0)) / sizeof(int));
-
-            int* descriptors = reinterpret_cast<int*>(CMSG_DATA(header));
-
-            for (u32 index = 0; index < count && peer.pending_fd_count < max_fds;
-                 ++index) {
-                peer.pending_fds[peer.pending_fd_count++] = descriptors[index];
-            }
-        }
 
         u32 consumed = 0;
 
@@ -945,7 +831,7 @@ namespace {
 
             consumed += header.size;
 
-            if (!peer.used)
+            if (peer.broken)
                 return false;
         }
 
@@ -959,7 +845,7 @@ namespace {
     }
 
     bool accept_client() {
-        const int fd = accept(state.listen_fd, nullptr, nullptr);
+        const int fd = platform::accept_client(state.listen_fd);
         if (fd < 0)
             return false;
 
@@ -979,150 +865,26 @@ namespace {
             return true;
         }
 
-        close(fd);
+        platform::close_fd(fd);
 
         return false;
     }
 
-    bool gfx_start() {
-        gfx_state& display = state.gfx;
-
-#ifdef WAYLAND_HOST_TEST
-        display.fd            = -1;
-        display.info          = display_mode{640, 480, 640 * 4, format_xrgb8888};
-        display.buffer_handle = 1;
-        display.mapping       = host_frame;
-        display.mapping_size  = sizeof host_frame;
-
-        return true;
-#else
-        display.fd = open("/dev/gfx", O_RDWR);
-
-        if (display.fd < 0) {
-            report("compositor: /dev/gfx unavailable: %d\n", errno);
-
-            return false;
-        }
-
-        gfx_info hardware{};
-
-        if (ioctl(display.fd, GFX_IOCTL_GET_INFO, &hardware) < 0 ||
-            ioctl(display.fd, GFX_IOCTL_TAKE_MASTER) < 0) {
-            report("compositor: gfx master failed: %d\n", errno);
-
-            return false;
-        }
-
-        display.info = display_mode{hardware.width, hardware.height, hardware.pitch,
-                                    hardware.format};
-
-        gfx_alloc allocation{};
-
-        allocation.desc.width  = display.info.width;
-        allocation.desc.height = display.info.height;
-        allocation.desc.pitch  = display.info.pitch;
-        allocation.desc.format = display.info.format;
-        allocation.desc.usage  = GFX_USAGE_CPU_WRITE | GFX_USAGE_SCANOUT;
-
-        if (ioctl(display.fd, GFX_IOCTL_ALLOC_BUFFER, &allocation) < 0) {
-            report("compositor: buffer allocation failed: %d\n", errno);
-
-            return false;
-        }
-
-        display.buffer_handle = allocation.info.handle;
-
-        gfx_scanout_desc scanout{};
-
-        scanout.buffer.handle  = allocation.info.handle;
-        scanout.width          = display.info.width;
-        scanout.visible_height = display.info.height;
-        scanout.pitch          = display.info.pitch;
-        scanout.format         = display.info.format;
-
-        if (ioctl(display.fd, GFX_IOCTL_CREATE_SCANOUT, &scanout) < 0) {
-            report("compositor: scanout failed: %d\n", errno);
-
-            return false;
-        }
-
-        void* mapping = mmap(nullptr, allocation.info.size, PROT_READ | PROT_WRITE,
-                             MAP_SHARED, display.fd, 0);
-        if (mapping == MAP_FAILED) {
-            report("compositor: gfx mmap failed: %d\n", errno);
-
-            return false;
-        }
-
-        display.mapping      = mapping;
-        display.mapping_size = allocation.info.size;
-
-        report("compositor: display %ux%u\n", display.info.width, display.info.height);
-
-        return true;
-#endif
-    }
-
-    void gfx_stop() {
-#ifdef WAYLAND_HOST_TEST
-        return;
-#else
-        gfx_state& display = state.gfx;
-
-        if (display.mapping != nullptr)
-            munmap(display.mapping, display.mapping_size);
-
-        if (display.fd >= 0) {
-            (void) ioctl(display.fd, GFX_IOCTL_DESTROY_SCANOUT);
-
-            if (display.buffer_handle != 0) {
-                gfx_handle handle{};
-
-                handle.handle = display.buffer_handle;
-
-                (void) ioctl(display.fd, GFX_IOCTL_FREE_BUFFER, &handle);
-            }
-
-            (void) ioctl(display.fd, GFX_IOCTL_DROP_MASTER);
-            close(display.fd);
-        }
-
-        display    = gfx_state{};
-        display.fd = -1;
-#endif
-    }
-
-    int run(const char* socket_path, bool inject_key) {
+    int serve(const char* socket_path, platform::output& display,
+              platform::input_source& input) {
         memset(&state, 0, sizeof state);
 
-        state.gfx.fd     = -1;
-        state.inject_key = inject_key;
+        state.display = &display;
+        state.input   = &input;
 
         for (client& peer : state.clients) {
             peer.fd = -1;
         }
 
-        struct sockaddr_un address {};
+        state.listen_fd = platform::open_listener(socket_path);
 
-        address.sun_family = AF_UNIX;
-
-        strncpy(address.sun_path, socket_path, sizeof address.sun_path - 1);
-
-        unlink(socket_path);
-
-        state.listen_fd = socket(AF_UNIX, SOCK_STREAM, 0);
-
-        if (state.listen_fd < 0 ||
-            bind(state.listen_fd, reinterpret_cast<sockaddr*>(&address), sizeof address) <
-                0 ||
-            listen(state.listen_fd, 4) < 0) {
-            report("compositor: socket %s failed: %d\n", socket_path, errno);
-
-            return 1;
-        }
-
-        if (!gfx_start()) {
-            close(state.listen_fd);
+        if (state.listen_fd < 0) {
+            report("compositor: socket %s failed\n", socket_path);
 
             return 1;
         }
@@ -1132,43 +894,43 @@ namespace {
         bool running = true;
 
         while (running) {
-            struct pollfd descriptors[1 + max_clients]{};
-
-            client* owners[max_clients]{};
+            platform::poll_item items[1 + max_clients]{};
+            client*             owners[max_clients]{};
 
             u32 count = 1;
 
-            descriptors[0].fd     = state.listen_fd;
-            descriptors[0].events = POLLIN;
+            items[0].fd = state.listen_fd;
 
             for (client& peer : state.clients) {
                 if (!peer.used)
                     continue;
 
-                owners[count - 1]         = &peer;
-                descriptors[count].fd     = peer.fd;
-                descriptors[count].events = POLLIN;
+                owners[count - 1] = &peer;
+                items[count].fd   = peer.fd;
 
                 ++count;
             }
 
-            const int ready = poll(descriptors, count, -1);
-            if (ready < 0) {
-                if (errno == EINTR)
-                    continue;
-
+            const int ready = platform::wait(items, count);
+            if (ready < 0)
                 break;
-            }
 
-            if ((descriptors[0].revents & POLLIN) != 0)
+            if (items[0].readable)
                 (void) accept_client();
 
             for (u32 index = 1; index < count; ++index) {
-                if ((descriptors[index].revents & (POLLIN | POLLHUP | POLLERR)) == 0)
+                if (!items[index].readable)
                     continue;
 
                 if (!receive_client(*owners[index - 1]))
                     release_client(*owners[index - 1]);
+            }
+
+            // A failed send marks the peer broken instead of tearing it down
+            // inside a protocol handler.
+            for (client& peer : state.clients) {
+                if (peer.used && peer.broken)
+                    release_client(peer);
             }
 
             if (state.had_client && state.active_clients == 0)
@@ -1179,9 +941,7 @@ namespace {
             release_client(peer);
         }
 
-        gfx_stop();
-        close(state.listen_fd);
-        unlink(socket_path);
+        platform::close_fd(state.listen_fd);
 
         report("compositor: done\n");
 
@@ -1189,22 +949,9 @@ namespace {
     }
 } // namespace
 
-#ifdef WAYLAND_CROSS
-// A freestanding C++ main is not special, so crt0 needs the C name.
-extern "C" int main(int argc, char** argv) {
-#else
-int main(int argc, char** argv) {
-#endif
-    const char* path = "/tmp/wayland-0";
-
-    bool inject = false;
-
-    for (int index = 1; index < argc; ++index) {
-        if (strcmp(argv[index], "--inject-key") == 0)
-            inject = true;
-        else
-            path = argv[index];
+namespace core {
+    int run(const char* socket_path, platform::output& display,
+            platform::input_source& input) {
+        return serve(socket_path, display, input);
     }
-
-    return run(path, inject);
-}
+} // namespace core
