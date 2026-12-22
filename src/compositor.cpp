@@ -106,7 +106,7 @@ namespace {
 
     struct xdg_surface {
         u32      id;
-        surface* surface;
+        surface* window;
         u32      toplevel_id;
         bool     configured;
     };
@@ -747,8 +747,8 @@ namespace {
                 continue;
 
             entry.id            = id;
-            entry.surface       = static_cast<surface*>(surface_entry->data);
-            entry.surface->role = &entry;
+            entry.window       = static_cast<surface*>(surface_entry->data);
+            entry.window->role = &entry;
 
             (void) create_object(peer, id, object_xdg_surface, &entry);
 
@@ -763,8 +763,8 @@ namespace {
         if (opcode == 0) {
             destroy_object(peer, entry.id);
 
-            if (target.surface != nullptr)
-                target.surface->role = nullptr;
+            if (target.window != nullptr)
+                target.window->role = nullptr;
 
             target = xdg_surface{};
 
