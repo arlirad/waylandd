@@ -118,6 +118,8 @@ namespace {
         buffer*      attached;
         buffer*      current;
         u32          frame_callback;
+        u32          visible_width;
+        u32          visible_height;
         xdg_surface* role;
         subsurface*  sub;
     };
@@ -220,15 +222,26 @@ namespace {
         u32                     pointer_y;
         u32                     pointer_buttons;
         u32                     key_modifiers;
-        u32*                    canvas;
-        u32                     canvas_width;
-        u32                     canvas_height;
-        u32                     canvas_pitch;
-        u32                     next_z;
-        bool                    dirty;
-        bool                    present_pending;
-        rect                    damage[max_damage];
-        u32                     damage_count;
+
+        // Interactive move/resize grab.
+        surface* grabbed;
+        bool     resizing;
+        u32      resize_edges;
+        i32      grab_dx;
+        i32      grab_dy;
+        u32      resize_start_width;
+        u32      resize_start_height;
+        u32      resize_start_x;
+        u32      resize_start_y;
+        u32*     canvas;
+        u32      canvas_width;
+        u32      canvas_height;
+        u32      canvas_pitch;
+        u32      next_z;
+        bool     dirty;
+        bool     present_pending;
+        rect     damage[max_damage];
+        u32      damage_count;
     };
 
     server_state state;
@@ -782,7 +795,14 @@ namespace {
 
         const buffer& source = *item.current;
 
-        const rect area = intersect(rect{x, y, source.width, source.height}, clip);
+        const u32 width  = item.visible_width != 0 && item.visible_width < source.width
+                               ? item.visible_width
+                               : source.width;
+        const u32 height = item.visible_height != 0 && item.visible_height < source.height
+                               ? item.visible_height
+                               : source.height;
+
+        const rect area = intersect(rect{x, y, width, height}, clip);
 
         if (area.width == 0 || area.height == 0)
             return;
@@ -915,6 +935,64 @@ namespace {
                                                               : y);
 
             damage_cursor();
+
+            if (state.grabbed != nullptr) {
+                damage_surface(*state.grabbed);
+
+                if (!state.resizing) {
+                    const long new_x = static_cast<long>(state.pointer_x) - state.grab_dx;
+                    const long new_y = static_cast<long>(state.pointer_y) - state.grab_dy;
+
+                    state.grabbed->x = static_cast<u32>(new_x < 0 ? 0 : new_x);
+                    state.grabbed->y = static_cast<u32>(new_y < 0 ? 0 : new_y);
+
+                    report("compositor: moved to %u,%u\n", state.grabbed->x,
+                           state.grabbed->y);
+                }
+                else {
+                    const long delta_x =
+                        static_cast<long>(state.pointer_x) - state.resize_start_x;
+                    const long delta_y =
+                        static_cast<long>(state.pointer_y) - state.resize_start_y;
+
+                    long width  = state.resize_start_width;
+                    long height = state.resize_start_height;
+                    long x      = state.resize_start_x;
+                    long y      = state.resize_start_y;
+
+                    if ((state.resize_edges & 8) != 0)
+                        width += delta_x;
+
+                    if ((state.resize_edges & 4) != 0) {
+                        width -= delta_x;
+                        x += delta_x;
+                    }
+
+                    if ((state.resize_edges & 2) != 0)
+                        height += delta_y;
+
+                    if ((state.resize_edges & 1) != 0) {
+                        height -= delta_y;
+                        y += delta_y;
+                    }
+
+                    if (width < 16)
+                        width = 16;
+
+                    if (height < 16)
+                        height = 16;
+
+                    state.grabbed->x              = static_cast<u32>(x < 0 ? 0 : x);
+                    state.grabbed->y              = static_cast<u32>(y < 0 ? 0 : y);
+                    state.grabbed->visible_width  = static_cast<u32>(width);
+                    state.grabbed->visible_height = static_cast<u32>(height);
+
+                    report("compositor: resized to %ldx%ld\n", width, height);
+                }
+
+                damage_surface(*state.grabbed);
+            }
+
             update_pointer_focus();
 
             client* owner = pointer_owner_client();
@@ -954,6 +1032,11 @@ namespace {
                 }
 
                 state.pointer_buttons ^= 1u << index;
+            }
+
+            if (state.grabbed != nullptr && event.pointer.buttons == 0) {
+                state.grabbed  = nullptr;
+                state.resizing = false;
             }
 
             if (event.pointer.wheel != 0 && owner != nullptr) {
@@ -1507,7 +1590,31 @@ namespace {
             return;
         }
 
-        (void) arguments;
+        if (opcode != 5 && opcode != 6)
+            return;
+
+        arguments.get_u32(); // seat
+        arguments.get_u32(); // serial
+
+        object* xdg_entry = find_object(peer, target.xdg_surface_id);
+
+        if (xdg_entry == nullptr || xdg_entry->type != object_xdg_surface)
+            return;
+
+        surface* window = static_cast<xdg_surface*>(xdg_entry->data)->window;
+
+        if (window == nullptr || window->current == nullptr)
+            return;
+
+        state.grabbed             = window;
+        state.resizing            = opcode == 6;
+        state.resize_edges        = opcode == 6 ? arguments.get_u32() : 0;
+        state.grab_dx             = static_cast<i32>(state.pointer_x - window->x);
+        state.grab_dy             = static_cast<i32>(state.pointer_y - window->y);
+        state.resize_start_width  = window->current->width;
+        state.resize_start_height = window->current->height;
+        state.resize_start_x      = state.pointer_x;
+        state.resize_start_y      = state.pointer_y;
     }
 
     void handle_positioner(client& peer, u32 opcode, wl::reader& arguments,

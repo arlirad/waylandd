@@ -90,7 +90,7 @@ namespace {
         bool released;
         bool done;
         bool key_seen;
-        bool pointer_motion;
+        u32  motion_count;
         bool pointer_button;
         bool popup_configured;
         bool popup_frame;
@@ -255,9 +255,23 @@ namespace {
                 client.key_seen = true;
             }
             else if (header.object == pointer_id && header.opcode == 2) {
-                client.pointer_motion = true;
+                ++client.motion_count;
             }
             else if (header.object == pointer_id && header.opcode == 3) {
+                const u32 serial = arguments.get_u32();
+
+                arguments.get_u32();
+                arguments.get_u32();
+
+                if (arguments.get_u32() != 0) {
+                    wl::writer message;
+
+                    message.begin(toplevel_id, 5);
+                    message.put_u32(seat_id);
+                    message.put_u32(serial);
+                    (void) send_message(client.fd, message);
+                }
+
                 client.pointer_button = true;
             }
 
@@ -740,7 +754,7 @@ int main(int argc, char** argv) {
 
     while (!client.done || !client.popup_frame || !client.sub_frame ||
            (expect_key && !client.key_seen) ||
-           (expect_pointer && !(client.pointer_motion && client.pointer_button))) {
+           (expect_pointer && !(client.pointer_button && client.motion_count >= 4))) {
         if (!receive(client)) {
             printf("client: present timeout\n");
 

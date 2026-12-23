@@ -21,7 +21,7 @@ namespace backend {
         bool     _inject         = false;
         bool     _inject_pointer = false;
         bool     _focused        = false;
-        bool     _pointer_sent   = false;
+        uint32_t _pointer_stage  = 0;
         uint32_t _stage          = 0;
     };
 } // namespace backend
