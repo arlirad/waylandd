@@ -37,4 +37,8 @@ namespace platform {
 
     /// Read-only descriptor for /dev/null (placeholder fd arguments).
     int open_null();
+
+    /// Create a shared-memory file holding `data` and return its descriptor
+    /// (or -1).  The caller owns and closes it.
+    int create_shared_fd(const char* name, const void* data, uint32_t size);
 } // namespace platform
