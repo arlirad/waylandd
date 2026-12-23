@@ -35,28 +35,36 @@ namespace {
     constexpr u32 max_pointers      = 4;
     constexpr u32 max_xdg_surfaces  = 8;
     constexpr u32 max_xdg_toplevels = 8;
+    constexpr u32 max_subsurfaces   = 8;
+    constexpr u32 max_positioners   = 4;
+    constexpr u32 max_popups        = 8;
     constexpr u32 max_fds           = 8;
 
-    constexpr u32 object_display      = 1;
-    constexpr u32 object_registry     = 2;
-    constexpr u32 object_callback     = 3;
-    constexpr u32 object_compositor   = 4;
-    constexpr u32 object_surface      = 5;
-    constexpr u32 object_region       = 6;
-    constexpr u32 object_shm          = 7;
-    constexpr u32 object_pool         = 8;
-    constexpr u32 object_buffer       = 9;
-    constexpr u32 object_seat         = 10;
-    constexpr u32 object_keyboard     = 11;
-    constexpr u32 object_xdg_base     = 12;
-    constexpr u32 object_xdg_surface  = 13;
-    constexpr u32 object_xdg_toplevel = 14;
-    constexpr u32 object_pointer      = 15;
+    constexpr u32 object_display       = 1;
+    constexpr u32 object_registry      = 2;
+    constexpr u32 object_callback      = 3;
+    constexpr u32 object_compositor    = 4;
+    constexpr u32 object_surface       = 5;
+    constexpr u32 object_region        = 6;
+    constexpr u32 object_shm           = 7;
+    constexpr u32 object_pool          = 8;
+    constexpr u32 object_buffer        = 9;
+    constexpr u32 object_seat          = 10;
+    constexpr u32 object_keyboard      = 11;
+    constexpr u32 object_xdg_base      = 12;
+    constexpr u32 object_xdg_surface   = 13;
+    constexpr u32 object_xdg_toplevel  = 14;
+    constexpr u32 object_pointer       = 15;
+    constexpr u32 object_subcompositor = 16;
+    constexpr u32 object_subsurface    = 17;
+    constexpr u32 object_positioner    = 18;
+    constexpr u32 object_popup         = 19;
 
-    constexpr u32 global_compositor = 1;
-    constexpr u32 global_shm        = 2;
-    constexpr u32 global_seat       = 3;
-    constexpr u32 global_xdg        = 4;
+    constexpr u32 global_compositor    = 1;
+    constexpr u32 global_shm           = 2;
+    constexpr u32 global_seat          = 3;
+    constexpr u32 global_xdg           = 4;
+    constexpr u32 global_subcompositor = 5;
 
     constexpr u32 seat_pointer_capability  = 1;
     constexpr u32 seat_keyboard_capability = 2;
@@ -96,6 +104,7 @@ namespace {
     };
 
     struct xdg_surface;
+    struct subsurface;
 
     struct surface {
         u32          id;
@@ -109,18 +118,49 @@ namespace {
         buffer*      current;
         u32          frame_callback;
         xdg_surface* role;
+        subsurface*  sub;
     };
 
     struct xdg_surface {
         u32      id;
         surface* window;
         u32      toplevel_id;
+        u32      popup_id;
+        bool     popup;
+        u32      popup_x;
+        u32      popup_y;
         bool     configured;
     };
 
     struct xdg_toplevel {
         u32 id;
         u32 xdg_surface_id;
+    };
+
+    struct positioner {
+        u32 id;
+        u32 width;
+        u32 height;
+        i32 offset_x;
+        i32 offset_y;
+    };
+
+    struct popup {
+        u32 id;
+        u32 xdg_surface_id;
+        u32 parent_surface_id;
+        i32 x;
+        i32 y;
+        u32 width;
+        u32 height;
+    };
+
+    struct subsurface {
+        u32      id;
+        surface* child;
+        surface* parent;
+        i32      x;
+        i32      y;
     };
 
     struct keyboard {
@@ -156,6 +196,9 @@ namespace {
         pointer      pointers[max_pointers];
         xdg_surface  xdg_surfaces[max_xdg_surfaces];
         xdg_toplevel xdg_toplevels[max_xdg_toplevels];
+        positioner   positioners[max_positioners];
+        popup        popups[max_popups];
+        subsurface   subsurfaces[max_subsurfaces];
     };
 
     struct server_state {
@@ -298,13 +341,15 @@ namespace {
     }
 
     void send_xdg_configure(client& peer, xdg_surface& target) {
-        wl::writer toplevel;
+        if (target.toplevel_id != 0) {
+            wl::writer toplevel;
 
-        toplevel.begin(target.toplevel_id, 0);
-        toplevel.put_i32(0);
-        toplevel.put_i32(0);
-        toplevel.put_u32(0);
-        send_event(peer, toplevel);
+            toplevel.begin(target.toplevel_id, 0);
+            toplevel.put_i32(0);
+            toplevel.put_i32(0);
+            toplevel.put_u32(0);
+            send_event(peer, toplevel);
+        }
 
         wl::writer configure;
 
@@ -434,17 +479,27 @@ namespace {
             target.mapped = true;
             target.z      = state.next_z++;
 
-            const platform::display_mode mode = state.display->mode();
+            if (target.role != nullptr && target.role->popup) {
+                target.x = target.role->popup_x;
+                target.y = target.role->popup_y;
+            }
+            else if (target.sub != nullptr && target.sub->parent != nullptr) {
+                target.x = target.sub->parent->x + static_cast<u32>(target.sub->x);
+                target.y = target.sub->parent->y + static_cast<u32>(target.sub->y);
+            }
+            else {
+                const platform::display_mode mode = state.display->mode();
 
-            const u32 span_x = mode.width > target.current->width
-                                   ? mode.width - target.current->width
-                                   : 1;
-            const u32 span_y = mode.height > target.current->height
-                                   ? mode.height - target.current->height
-                                   : 1;
+                const u32 span_x = mode.width > target.current->width
+                                       ? mode.width - target.current->width
+                                       : 1;
+                const u32 span_y = mode.height > target.current->height
+                                       ? mode.height - target.current->height
+                                       : 1;
 
-            target.x = (target.z * 32) % span_x;
-            target.y = (target.z * 32) % span_y;
+                target.x = (target.z * 32) % span_x;
+                target.y = (target.z * 32) % span_y;
+            }
 
             for (keyboard& entry : peer.keyboards) {
                 if (entry.id != 0)
@@ -718,6 +773,7 @@ namespace {
                 send_global(peer, global_shm, "wl_shm", 1);
                 send_global(peer, global_seat, "wl_seat", 1);
                 send_global(peer, global_xdg, "xdg_wm_base", 1);
+                send_global(peer, global_subcompositor, "wl_subcompositor", 1);
             }
         }
     }
@@ -760,6 +816,10 @@ namespace {
         }
         else if (name == global_xdg && strcmp(interface, "xdg_wm_base") == 0) {
             create_object(peer, id, object_xdg_base, nullptr);
+        }
+        else if (name == global_subcompositor &&
+                 strcmp(interface, "wl_subcompositor") == 0) {
+            create_object(peer, id, object_subcompositor, nullptr);
         }
     }
 
@@ -1059,6 +1119,23 @@ namespace {
             return;
         }
 
+        if (opcode == 1) {
+            const u32 id = arguments.get_u32();
+
+            for (positioner& entry : peer.positioners) {
+                if (entry.id != 0)
+                    continue;
+
+                entry.id = id;
+
+                (void) create_object(peer, id, object_positioner, &entry);
+
+                return;
+            }
+
+            return;
+        }
+
         if (opcode != 2)
             return;
 
@@ -1119,6 +1196,66 @@ namespace {
             return;
         }
 
+        if (opcode == 2) {
+            const u32 id            = arguments.get_u32();
+            const u32 parent_id     = arguments.get_u32();
+            const u32 positioner_id = arguments.get_u32();
+
+            object* parent_entry = find_object(peer, parent_id);
+
+            if (parent_entry == nullptr || parent_entry->type != object_xdg_surface)
+                return;
+
+            xdg_surface& parent = *static_cast<xdg_surface*>(parent_entry->data);
+
+            if (parent.window == nullptr)
+                return;
+
+            positioner* place            = nullptr;
+            object*     positioner_entry = find_object(peer, positioner_id);
+
+            if (positioner_entry != nullptr &&
+                positioner_entry->type == object_positioner)
+                place = static_cast<positioner*>(positioner_entry->data);
+
+            for (popup& item : peer.popups) {
+                if (item.id != 0)
+                    continue;
+
+                item.id                = id;
+                item.xdg_surface_id    = target.id;
+                item.parent_surface_id = parent.window->id;
+                item.width  = place != nullptr && place->width != 0 ? place->width : 64;
+                item.height = place != nullptr && place->height != 0 ? place->height : 64;
+                item.x      = static_cast<i32>(parent.window->x) +
+                         (place != nullptr ? place->offset_x : 0) + 16;
+                item.y = static_cast<i32>(parent.window->y) +
+                         (place != nullptr ? place->offset_y : 0) + 16;
+
+                target.popup_id = id;
+                target.popup    = true;
+                target.popup_x  = static_cast<u32>(item.x);
+                target.popup_y  = static_cast<u32>(item.y);
+
+                (void) create_object(peer, id, object_popup, &item);
+
+                wl::writer configure;
+
+                configure.begin(id, 0);
+                configure.put_i32(item.x);
+                configure.put_i32(item.y);
+                configure.put_i32(static_cast<i32>(item.width));
+                configure.put_i32(static_cast<i32>(item.height));
+                send_event(peer, configure);
+
+                send_xdg_configure(peer, target);
+
+                return;
+            }
+
+            return;
+        }
+
         if (opcode == 4)
             target.configured = true;
     }
@@ -1136,6 +1273,119 @@ namespace {
         }
 
         (void) arguments;
+    }
+
+    void handle_positioner(client& peer, u32 opcode, wl::reader& arguments,
+                           object& entry) {
+        positioner& target = *static_cast<positioner*>(entry.data);
+
+        if (opcode == 0) {
+            target.width  = arguments.get_u32();
+            target.height = arguments.get_u32();
+
+            return;
+        }
+
+        if (opcode == 5) {
+            target.offset_x = arguments.get_i32();
+            target.offset_y = arguments.get_i32();
+
+            return;
+        }
+
+        if (opcode == 9) {
+            destroy_object(peer, entry.id);
+
+            target = positioner{};
+        }
+    }
+
+    void handle_popup(client& peer, u32 opcode, object& entry) {
+        popup& target = *static_cast<popup*>(entry.data);
+
+        if (opcode != 0)
+            return;
+
+        object* xdg_entry = find_object(peer, target.xdg_surface_id);
+
+        if (xdg_entry != nullptr && xdg_entry->type == object_xdg_surface) {
+            xdg_surface& xdg = *static_cast<xdg_surface*>(xdg_entry->data);
+
+            xdg.popup_id = 0;
+            xdg.popup    = false;
+
+            if (xdg.window != nullptr)
+                damage_surface(*xdg.window);
+        }
+
+        destroy_object(peer, entry.id);
+
+        target = popup{};
+    }
+
+    void handle_subcompositor(client& peer, u32 opcode, wl::reader& arguments) {
+        if (opcode != 0)
+            return;
+
+        const u32 id         = arguments.get_u32();
+        const u32 surface_id = arguments.get_u32();
+        const u32 parent_id  = arguments.get_u32();
+
+        object* child_entry  = find_object(peer, surface_id);
+        object* parent_entry = find_object(peer, parent_id);
+
+        if (child_entry == nullptr || parent_entry == nullptr ||
+            child_entry->type != object_surface || parent_entry->type != object_surface)
+            return;
+
+        for (subsurface& item : peer.subsurfaces) {
+            if (item.id != 0)
+                continue;
+
+            item.id         = id;
+            item.child      = static_cast<surface*>(child_entry->data);
+            item.parent     = static_cast<surface*>(parent_entry->data);
+            item.child->sub = &item;
+
+            (void) create_object(peer, id, object_subsurface, &item);
+
+            return;
+        }
+    }
+
+    void handle_subsurface(client& peer, u32 opcode, wl::reader& arguments,
+                           object& entry) {
+        subsurface& target = *static_cast<subsurface*>(entry.data);
+
+        if (opcode == 0) {
+            const i32 x = arguments.get_i32();
+            const i32 y = arguments.get_i32();
+
+            damage_surface(*target.child);
+
+            target.x = x;
+            target.y = y;
+
+            if (target.child->mapped && target.parent != nullptr) {
+                target.child->x = target.parent->x + static_cast<u32>(x);
+                target.child->y = target.parent->y + static_cast<u32>(y);
+            }
+
+            damage_surface(*target.child);
+
+            return;
+        }
+
+        if (opcode != 5)
+            return;
+
+        damage_surface(*target.child);
+
+        target.child->sub = nullptr;
+
+        destroy_object(peer, entry.id);
+
+        target = subsurface{};
     }
 
     void handle_message(client& peer, const wl::message_header& header, const u8* payload,
@@ -1183,6 +1433,18 @@ namespace {
             break;
         case object_pointer:
             handle_pointer(peer, header.opcode, arguments, *entry);
+            break;
+        case object_subcompositor:
+            handle_subcompositor(peer, header.opcode, arguments);
+            break;
+        case object_subsurface:
+            handle_subsurface(peer, header.opcode, arguments, *entry);
+            break;
+        case object_positioner:
+            handle_positioner(peer, header.opcode, arguments, *entry);
+            break;
+        case object_popup:
+            handle_popup(peer, header.opcode, *entry);
             break;
         case object_xdg_base:
             handle_xdg_base(peer, header.opcode, arguments);

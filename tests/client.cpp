@@ -38,6 +38,17 @@ namespace {
     constexpr u32 pointer_id        = 14;
     constexpr u32 cursor_surface_id = 15;
     constexpr u32 cursor_buffer_id  = 16;
+    constexpr u32 positioner_id     = 17;
+    constexpr u32 popup_surface_id  = 18;
+    constexpr u32 popup_xdg_id      = 19;
+    constexpr u32 popup_id          = 20;
+    constexpr u32 popup_buffer_id   = 21;
+    constexpr u32 popup_callback_id = 22;
+    constexpr u32 subcompositor_id  = 23;
+    constexpr u32 subsurface_id     = 24;
+    constexpr u32 sub_surface_id    = 25;
+    constexpr u32 sub_buffer_id     = 26;
+    constexpr u32 sub_callback_id   = 27;
 
     constexpr u32 rectangle_width  = 64;
     constexpr u32 rectangle_height = 64;
@@ -48,12 +59,21 @@ namespace {
     constexpr u32 cursor_height = 16;
     constexpr u32 cursor_stride = cursor_width * 4;
     constexpr u32 cursor_bytes  = cursor_stride * cursor_height;
-    constexpr u32 pool_bytes    = rectangle_bytes + cursor_bytes;
 
-    constexpr u32 global_compositor = 1;
-    constexpr u32 global_shm        = 2;
-    constexpr u32 global_seat       = 3;
-    constexpr u32 global_xdg        = 4;
+    constexpr u32 popup_width  = 32;
+    constexpr u32 popup_height = 32;
+    constexpr u32 popup_stride = popup_width * 4;
+    constexpr u32 popup_bytes  = popup_stride * popup_height;
+
+    constexpr u32 popup_offset = rectangle_bytes + cursor_bytes;
+    constexpr u32 sub_offset   = popup_offset + popup_bytes;
+    constexpr u32 pool_bytes   = sub_offset + popup_bytes;
+
+    constexpr u32 global_compositor    = 1;
+    constexpr u32 global_shm           = 2;
+    constexpr u32 global_seat          = 3;
+    constexpr u32 global_xdg           = 4;
+    constexpr u32 global_subcompositor = 5;
 
     constexpr u32 format_xrgb8888 = 1;
 
@@ -65,13 +85,18 @@ namespace {
         bool have_shm;
         bool have_seat;
         bool have_xdg;
+        bool have_subcompositor;
         bool configured;
         bool released;
         bool done;
         bool key_seen;
         bool pointer_motion;
         bool pointer_button;
+        bool popup_configured;
+        bool popup_frame;
+        bool sub_frame;
         u32  configure_serial;
+        u32  popup_serial;
     };
 
     bool write_all(int fd, const void* data, usz size) {
@@ -199,16 +224,32 @@ namespace {
 
                     client.have_xdg = true;
                 }
+                else if (name == global_subcompositor &&
+                         strcmp(interface, "wl_subcompositor") == 0) {
+                    bind_global(client.fd, name, interface, 1, subcompositor_id);
+
+                    client.have_subcompositor = true;
+                }
             }
             else if (header.object == xdg_surface_id && header.opcode == 0) {
                 client.configure_serial = arguments.get_u32();
                 client.configured       = true;
+            }
+            else if (header.object == popup_xdg_id && header.opcode == 0) {
+                client.popup_serial     = arguments.get_u32();
+                client.popup_configured = true;
             }
             else if (header.object == buffer_id && header.opcode == 0) {
                 client.released = true;
             }
             else if (header.object == callback_id && header.opcode == 0) {
                 client.done = true;
+            }
+            else if (header.object == popup_callback_id && header.opcode == 0) {
+                client.popup_frame = true;
+            }
+            else if (header.object == sub_callback_id && header.opcode == 0) {
+                client.sub_frame = true;
             }
             else if (header.object == keyboard_id && header.opcode == 3) {
                 client.key_seen = true;
@@ -253,7 +294,7 @@ namespace {
 
     bool registry_ready(const client_state& client) {
         return client.have_compositor && client.have_shm && client.have_seat &&
-               client.have_xdg;
+               client.have_xdg && client.have_subcompositor;
     }
 } // namespace
 
@@ -350,6 +391,22 @@ int main(int argc, char** argv) {
         }
     }
 
+    for (u32 row = 0; row < popup_height; ++row) {
+        u32* line = reinterpret_cast<u32*>(pixels + popup_offset + row * popup_stride);
+
+        for (u32 column = 0; column < popup_width; ++column) {
+            line[column] = 0x0000ff00;
+        }
+    }
+
+    for (u32 row = 0; row < popup_height; ++row) {
+        u32* line = reinterpret_cast<u32*>(pixels + sub_offset + row * popup_stride);
+
+        for (u32 column = 0; column < popup_width; ++column) {
+            line[column] = 0x000000ff;
+        }
+    }
+
     {
         wl::writer message;
 
@@ -382,6 +439,32 @@ int main(int argc, char** argv) {
         message.put_u32(cursor_width);
         message.put_u32(cursor_height);
         message.put_u32(cursor_stride);
+        message.put_u32(format_xrgb8888);
+        (void) send_message(client.fd, message);
+    }
+
+    {
+        wl::writer message;
+
+        message.begin(pool_id, 0);
+        message.put_u32(popup_buffer_id);
+        message.put_u32(popup_offset);
+        message.put_u32(popup_width);
+        message.put_u32(popup_height);
+        message.put_u32(popup_stride);
+        message.put_u32(format_xrgb8888);
+        (void) send_message(client.fd, message);
+    }
+
+    {
+        wl::writer message;
+
+        message.begin(pool_id, 0);
+        message.put_u32(sub_buffer_id);
+        message.put_u32(sub_offset);
+        message.put_u32(popup_width);
+        message.put_u32(popup_height);
+        message.put_u32(popup_stride);
         message.put_u32(format_xrgb8888);
         (void) send_message(client.fd, message);
     }
@@ -507,7 +590,156 @@ int main(int argc, char** argv) {
         (void) send_message(client.fd, message);
     }
 
-    while (!client.done || (expect_key && !client.key_seen) ||
+    // Popup: positioner -> xdg popup -> configured surface.
+    {
+        wl::writer message;
+
+        message.begin(xdg_base_id, 1);
+        message.put_u32(positioner_id);
+        (void) send_message(client.fd, message);
+    }
+
+    {
+        wl::writer message;
+
+        message.begin(positioner_id, 0);
+        message.put_u32(popup_width);
+        message.put_u32(popup_height);
+        (void) send_message(client.fd, message);
+    }
+
+    {
+        wl::writer message;
+
+        message.begin(positioner_id, 5);
+        message.put_i32(4);
+        message.put_i32(4);
+        (void) send_message(client.fd, message);
+    }
+
+    {
+        wl::writer message;
+
+        message.begin(compositor_id, 0);
+        message.put_u32(popup_surface_id);
+        (void) send_message(client.fd, message);
+    }
+
+    {
+        wl::writer message;
+
+        message.begin(xdg_base_id, 2);
+        message.put_u32(popup_xdg_id);
+        message.put_u32(popup_surface_id);
+        (void) send_message(client.fd, message);
+    }
+
+    {
+        wl::writer message;
+
+        message.begin(popup_xdg_id, 2);
+        message.put_u32(popup_id);
+        message.put_u32(xdg_surface_id);
+        message.put_u32(positioner_id);
+        (void) send_message(client.fd, message);
+    }
+
+    while (!client.popup_configured) {
+        if (!receive(client)) {
+            printf("client: popup configure timeout\n");
+
+            return 1;
+        }
+    }
+
+    {
+        wl::writer message;
+
+        message.begin(popup_xdg_id, 4);
+        message.put_u32(client.popup_serial);
+        (void) send_message(client.fd, message);
+    }
+
+    {
+        wl::writer message;
+
+        message.begin(popup_surface_id, 3);
+        message.put_u32(popup_callback_id);
+        (void) send_message(client.fd, message);
+    }
+
+    {
+        wl::writer message;
+
+        message.begin(popup_surface_id, 1);
+        message.put_u32(popup_buffer_id);
+        message.put_u32(0);
+        message.put_u32(0);
+        (void) send_message(client.fd, message);
+    }
+
+    {
+        wl::writer message;
+
+        message.begin(popup_surface_id, 6);
+        (void) send_message(client.fd, message);
+    }
+
+    // Subsurface attached to the main window.
+    {
+        wl::writer message;
+
+        message.begin(subcompositor_id, 0);
+        message.put_u32(subsurface_id);
+        message.put_u32(sub_surface_id);
+        message.put_u32(surface_id);
+        (void) send_message(client.fd, message);
+    }
+
+    {
+        wl::writer message;
+
+        message.begin(compositor_id, 0);
+        message.put_u32(sub_surface_id);
+        (void) send_message(client.fd, message);
+    }
+
+    {
+        wl::writer message;
+
+        message.begin(subsurface_id, 0);
+        message.put_i32(4);
+        message.put_i32(4);
+        (void) send_message(client.fd, message);
+    }
+
+    {
+        wl::writer message;
+
+        message.begin(sub_surface_id, 3);
+        message.put_u32(sub_callback_id);
+        (void) send_message(client.fd, message);
+    }
+
+    {
+        wl::writer message;
+
+        message.begin(sub_surface_id, 1);
+        message.put_u32(sub_buffer_id);
+        message.put_u32(0);
+        message.put_u32(0);
+        (void) send_message(client.fd, message);
+    }
+
+    {
+        wl::writer message;
+
+        message.begin(sub_surface_id, 6);
+        (void) send_message(client.fd, message);
+    }
+
+    while (!client.done || !client.popup_frame || !client.sub_frame ||
+           (expect_key && !client.key_seen) ||
            (expect_pointer && !(client.pointer_motion && client.pointer_button))) {
         if (!receive(client)) {
             printf("client: present timeout\n");
