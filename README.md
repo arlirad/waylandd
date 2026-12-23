@@ -66,3 +66,8 @@ When the kernel carries the combined `ps2` module, the harness also injects
 mouse motion and a button through QMP and the client requires the pointer
 events.  With the older keyboard-only module it stays on the key path, and
 without either it falls back to the compositor's injection hooks.
+
+## Known limitations
+
+- `wl_keyboard` uses keymap format 0 (no keymap). A real XKB keymap needs
+  xkbcommon and xkb data in the userspace image.
