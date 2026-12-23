@@ -90,8 +90,13 @@ int main() {
 
     const int client = fork();
     if (client == 0) {
+#ifdef WAYLAND_EXPECT_POINTER
+        char* arguments[] = {(char*) "wayland-client", (char*) socket_path,
+                             (char*) "--expect-key", (char*) "--expect-pointer", NULL};
+#else
         char* arguments[] = {(char*) "wayland-client", (char*) socket_path,
                              (char*) "--expect-key", NULL};
+#endif
 
         execve("/bin/wayland-client", arguments, environment);
         _exit(127);

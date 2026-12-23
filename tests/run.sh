@@ -20,12 +20,21 @@ target=x86_64-unknown-elf
 resource=$($clang --target=$target -print-resource-dir)
 builtins=$resource/lib/linux/libclang_rt.builtins-x86_64.a
 
-# With a PS/2 module available, drive real keys through /dev/input/event0
-# instead of the compositor's injection hook.
-ps2_module=${ASTIA_PS2_MODULE:-$(dirname "$(dirname "$kernel")")/modules/ps2-keyboard/ps2-keyboard.km}
+# With a PS/2 module available, drive real input through /dev/input0 instead
+# of the compositor's injection hooks.  The combined ps2 module (keyboard and
+# mouse) is preferred; the old keyboard-only module keeps the key path.
+modules=$(dirname "$(dirname "$kernel")")/modules
+ps2_module=${ASTIA_PS2_MODULE:-$modules/ps2/ps2.km}
 real_input=0
+mouse_input=0
 if [ -f "$ps2_module" ]; then
     real_input=1
+    mouse_input=1
+else
+    ps2_module=$modules/ps2-keyboard/ps2-keyboard.km
+    if [ -f "$ps2_module" ]; then
+        real_input=1
+    fi
 fi
 qmp=${WAYLAND_QMP:-/tmp/waylandd-qmp-$$.sock}
 rm -f "$qmp"
@@ -54,6 +63,9 @@ common="--target=$target -ffreestanding -fno-builtin -fno-pic -fno-pie \
 runner_flags=
 if [ "$real_input" -eq 0 ]; then
     runner_flags=-DWAYLAND_INJECT_KEY=1
+fi
+if [ "$mouse_input" -eq 1 ]; then
+    runner_flags="$runner_flags -DWAYLAND_EXPECT_POINTER=1"
 fi
 # shellcheck disable=SC2086
 $clang $common $runner_flags -nostdinc -isystem "$resource/include" \
@@ -121,7 +133,12 @@ if [ "$real_input" -eq 1 ]; then
         kill -0 "$qemu_pid" 2>/dev/null || break
         sleep 0.1
     done
-    "$python" "$root/tests/qmp-send-key.py" "$qmp" a a a
+    if [ "$mouse_input" -eq 1 ]; then
+        "$python" "$root/tests/qmp-input.py" "$qmp" \
+            key:a key:a key:a move:20:10 button:1 button:0
+    else
+        "$python" "$root/tests/qmp-input.py" "$qmp" key:a key:a key:a
+    fi
 fi
 wait "$qemu_pid"
 status=$?
