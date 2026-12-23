@@ -61,6 +61,7 @@ compositor_objects=
 
 for source in \
     "$root/src/core/display.cpp" \
+    "$root/src/core/keymap.cpp" \
     "$root/src/platform/unix.cpp" \
     "$root/src/backends/output/gfx_output.cpp" \
     "$root/src/backends/input/astia_input.cpp" \

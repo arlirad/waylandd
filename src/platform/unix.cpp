@@ -161,4 +161,33 @@ namespace platform {
     int open_null() {
         return open("/dev/null", O_RDONLY);
     }
+
+    int create_shared_fd(const char* name, const void* data, uint32_t size) {
+        const int fd = shm_open(name, O_CREAT | O_RDWR, 0600);
+        if (fd < 0)
+            return -1;
+
+        if (ftruncate(fd, size) != 0) {
+            close(fd);
+
+            return -1;
+        }
+
+        const uint8_t* bytes = static_cast<const uint8_t*>(data);
+        uint32_t       left  = size;
+
+        while (left != 0) {
+            const long written = write(fd, bytes, left);
+            if (written <= 0) {
+                close(fd);
+
+                return -1;
+            }
+
+            bytes += written;
+            left -= static_cast<uint32_t>(written);
+        }
+
+        return fd;
+    }
 } // namespace platform

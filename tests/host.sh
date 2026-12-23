@@ -11,6 +11,7 @@ mkdir -p "$build"
 
 "$cxx" -std=c++20 -DWAYLAND_HOST_TEST -I"$root/src" -O1 -g \
     "$root/src/core/display.cpp" \
+    "$root/src/core/keymap.cpp" \
     "$root/src/platform/unix.cpp" \
     "$root/src/backends/output/headless_output.cpp" \
     "$root/src/backends/input/fake_input.cpp" \
@@ -18,6 +19,12 @@ mkdir -p "$build"
     -o "$build/compositor"
 "$cxx" -std=c++20 -I"$root/src" -O1 -g \
     "$root/tests/client.cpp" -o "$build/client"
+"$cxx" -std=c++20 -I"$root/src" -O1 -g \
+    "$root/tests/keymap_test.cpp" "$root/src/core/keymap.cpp" -o "$build/keymap-test"
+"$build/keymap-test" >"$build/keymap.xkb"
+if command -v xkbcli >/dev/null 2>&1; then
+    xkbcli compile-keymap --keymap "$build/keymap.xkb" >/dev/null
+fi
 
 socket=$build/wayland-0
 

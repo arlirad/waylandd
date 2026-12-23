@@ -8,6 +8,7 @@
 
 #include "core/display.hpp"
 
+#include "core/keymap.hpp"
 #include "core/wire.hpp"
 #include "platform/input.hpp"
 #include "platform/output.hpp"
@@ -167,6 +168,7 @@ namespace {
         u32 id;
         u32 focus;
         u32 version;
+        int keymap_fd;
     };
 
     struct pointer {
@@ -1255,18 +1257,24 @@ namespace {
 
                 target.keyboard_id = id;
 
-                // Format 0 is "no keymap"; the fd argument is ignored but the
-                // wire still carries a descriptor, so pass /dev/null.
-                const int null_fd = platform::open_null();
+                // A self-contained XKB keymap; keycodes are the logical key
+                // value plus 8, matching wl_keyboard.key.
+                const core::keymap map = core::build_keymap();
 
-                wl::writer message;
+                const int keymap_fd =
+                    platform::create_shared_fd("/waylandd-keymap", map.data, map.length);
 
-                message.begin(id, 0);
-                message.put_u32(0);
-                message.put_u32(0);
-                message.put_u32(0);
-                send_event_with_fd(peer, message, null_fd);
-                platform::close_fd(null_fd);
+                if (keymap_fd >= 0) {
+                    wl::writer message;
+
+                    message.begin(id, 0);
+                    message.put_u32(1); // XKB_V1
+                    message.put_u32(0);
+                    message.put_u32(map.length);
+                    send_event_with_fd(peer, message, keymap_fd);
+
+                    entry_keyboard.keymap_fd = keymap_fd;
+                }
 
                 if (entry_keyboard.version >= 4)
                     send_repeat_info(peer, id);
@@ -1286,6 +1294,9 @@ namespace {
             return;
 
         destroy_object(peer, entry.id);
+
+        if (target.keymap_fd > 2)
+            platform::close_fd(target.keymap_fd);
 
         target = keyboard{};
     }
@@ -1715,6 +1726,11 @@ namespace {
 
         for (u32 index = 0; index < peer.pending_fd_count; ++index) {
             platform::close_fd(peer.pending_fds[index]);
+        }
+
+        for (keyboard& entry : peer.keyboards) {
+            if (entry.keymap_fd > 2)
+                platform::close_fd(entry.keymap_fd);
         }
 
         platform::close_fd(peer.fd);
