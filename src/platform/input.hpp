@@ -9,6 +9,7 @@ namespace platform {
     struct key_event {
         uint32_t key;
         uint32_t pressed;
+        uint32_t modifiers;
     };
 
     struct pointer_event {

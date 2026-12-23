@@ -166,6 +166,7 @@ namespace {
     struct keyboard {
         u32 id;
         u32 focus;
+        u32 version;
     };
 
     struct pointer {
@@ -175,6 +176,7 @@ namespace {
 
     struct seat {
         u32 id;
+        u32 version;
         u32 keyboard_id;
         u32 pointer_id;
     };
@@ -215,6 +217,7 @@ namespace {
         u32                     pointer_x;
         u32                     pointer_y;
         u32                     pointer_buttons;
+        u32                     key_modifiers;
         u32*                    canvas;
         u32                     canvas_width;
         u32                     canvas_height;
@@ -255,7 +258,68 @@ namespace {
             peer.broken = true;
     }
 
-    void send_keyboard_key(client& peer, keyboard& target, u32 key, u32 pressed) {
+    // Mirrors astia_input_modifier in astia/api/input.h.  The header itself is
+    // kernel-only, so the portable core keeps the bit values here.
+    namespace modifier_bits {
+        constexpr u32 shift  = 1u << 0;
+        constexpr u32 ctrl   = 1u << 1;
+        constexpr u32 alt    = 1u << 2;
+        constexpr u32 gui    = 1u << 3;
+        constexpr u32 caps   = 1u << 4;
+        constexpr u32 num    = 1u << 5;
+        constexpr u32 scroll = 1u << 6;
+    } // namespace modifier_bits
+
+    u32 xkb_depressed(u32 mask) {
+        u32 result = 0;
+
+        if ((mask & modifier_bits::shift) != 0)
+            result |= 1;
+
+        if ((mask & modifier_bits::ctrl) != 0)
+            result |= 4;
+
+        if ((mask & modifier_bits::alt) != 0)
+            result |= 8;
+
+        if ((mask & modifier_bits::gui) != 0)
+            result |= 64;
+
+        return result;
+    }
+
+    u32 xkb_locked(u32 mask) {
+        u32 result = 0;
+
+        if ((mask & modifier_bits::caps) != 0)
+            result |= 2;
+
+        if ((mask & modifier_bits::num) != 0)
+            result |= 16;
+
+        if ((mask & modifier_bits::scroll) != 0)
+            result |= 32;
+
+        return result;
+    }
+
+    void send_keyboard_modifiers(client& peer, keyboard& target, u32 mask) {
+        if (target.id == 0)
+            return;
+
+        wl::writer message;
+
+        message.begin(target.id, 4);
+        message.put_u32(++state.serial);
+        message.put_u32(xkb_depressed(mask));
+        message.put_u32(0);
+        message.put_u32(xkb_locked(mask));
+        message.put_u32(0);
+        send_event(peer, message);
+    }
+
+    void send_keyboard_key(client& peer, keyboard& target, u32 key, u32 pressed,
+                           u32 modifiers) {
         if (target.id == 0 || target.focus == 0)
             return;
 
@@ -267,9 +331,12 @@ namespace {
         message.put_u32(key);
         message.put_u32(pressed);
         send_event(peer, message);
+
+        send_keyboard_modifiers(peer, target, modifiers);
     }
 
-    void send_keyboard_enter(client& peer, keyboard& target, u32 surface_id) {
+    void send_keyboard_enter(client& peer, keyboard& target, u32 surface_id,
+                             u32 modifiers) {
         if (target.id == 0)
             return;
 
@@ -281,6 +348,39 @@ namespace {
         message.put_u32(++state.serial);
         message.put_u32(surface_id);
         message.put_u32(0);
+        send_event(peer, message);
+
+        send_keyboard_modifiers(peer, target, modifiers);
+    }
+
+    void send_keyboard_leave(client& peer, keyboard& target) {
+        if (target.id == 0 || target.focus == 0)
+            return;
+
+        wl::writer message;
+
+        message.begin(target.id, 2);
+        message.put_u32(++state.serial);
+        message.put_u32(target.focus);
+        send_event(peer, message);
+
+        target.focus = 0;
+    }
+
+    void send_seat_name(client& peer, u32 seat_id) {
+        wl::writer message;
+
+        message.begin(seat_id, 1);
+        message.put_string("seat0");
+        send_event(peer, message);
+    }
+
+    void send_repeat_info(client& peer, u32 keyboard_id) {
+        wl::writer message;
+
+        message.begin(keyboard_id, 5);
+        message.put_u32(25);
+        message.put_u32(600);
         send_event(peer, message);
     }
 
@@ -298,6 +398,20 @@ namespace {
         message.put_i32(static_cast<i32>(state.pointer_x << 8));
         message.put_i32(static_cast<i32>(state.pointer_y << 8));
         send_event(peer, message);
+    }
+
+    void send_pointer_leave(client& peer, pointer& target) {
+        if (target.id == 0 || target.focus == 0)
+            return;
+
+        wl::writer message;
+
+        message.begin(target.id, 1);
+        message.put_u32(++state.serial);
+        message.put_u32(target.focus);
+        send_event(peer, message);
+
+        target.focus = 0;
     }
 
     void send_pointer_motion(client& peer, pointer& target) {
@@ -446,8 +560,83 @@ namespace {
     }
 
     void deliver_input();
+    void damage_add(u32 x, u32 y, u32 width, u32 height);
     void damage_surface(const surface& item);
     void damage_cursor();
+
+    surface* top_surface_at(u32 x, u32 y, client** owner) {
+        for (u32 z = state.next_z; z > 0; --z) {
+            for (client& peer : state.clients) {
+                for (surface& item : peer.surfaces) {
+                    if (!item.mapped || item.z != z - 1 || item.current == nullptr)
+                        continue;
+
+                    if (x >= item.x && x < item.x + item.current->width && y >= item.y &&
+                        y < item.y + item.current->height) {
+                        *owner = &peer;
+
+                        return &item;
+                    }
+                }
+            }
+        }
+
+        *owner = nullptr;
+
+        return nullptr;
+    }
+
+    void focus_surface(client& peer, surface& item) {
+        const bool raised = item.z + 1 != state.next_z;
+        if (raised) {
+            item.z = state.next_z++;
+
+            // A stacking change can affect anything it overlaps.
+            damage_add(0, 0, state.canvas_width, state.canvas_height);
+        }
+
+        if (state.focused == &peer && state.focused_surface == item.id)
+            return;
+
+        if (state.focused != nullptr) {
+            for (keyboard& entry : state.focused->keyboards) {
+                send_keyboard_leave(*state.focused, entry);
+            }
+        }
+
+        state.focused         = &peer;
+        state.focused_surface = item.id;
+
+        for (keyboard& entry : peer.keyboards) {
+            send_keyboard_enter(peer, entry, item.id, state.key_modifiers);
+        }
+
+        if (state.input != nullptr)
+            state.input->set_focused(true);
+    }
+
+    void update_pointer_focus() {
+        client*  owner = nullptr;
+        surface* hit   = top_surface_at(state.pointer_x, state.pointer_y, &owner);
+
+        for (client& peer : state.clients) {
+            for (pointer& entry : peer.pointers) {
+                if (entry.id == 0)
+                    continue;
+
+                const u32 wanted = owner == &peer && hit != nullptr ? hit->id : 0;
+
+                if (entry.focus == wanted)
+                    continue;
+
+                if (entry.focus != 0)
+                    send_pointer_leave(peer, entry);
+
+                if (wanted != 0)
+                    send_pointer_enter(peer, entry, wanted);
+            }
+        }
+    }
 
     void commit_surface(client& peer, surface& target) {
         // An xdg surface is not allowed to show anything before the client
@@ -501,21 +690,18 @@ namespace {
                 target.y = (target.z * 32) % span_y;
             }
 
-            for (keyboard& entry : peer.keyboards) {
-                if (entry.id != 0)
-                    send_keyboard_enter(peer, entry, target.id);
+            const bool window = target.sub == nullptr &&
+                                (target.role == nullptr ||
+                                 (target.role->toplevel_id != 0 && !target.role->popup));
+            if (window)
+                focus_surface(peer, target);
+
+            update_pointer_focus();
+
+            if (state.input != nullptr) {
+                state.input->set_focused(true);
+                deliver_input();
             }
-
-            for (pointer& entry : peer.pointers) {
-                if (entry.id != 0)
-                    send_pointer_enter(peer, entry, target.id);
-            }
-
-            state.focused         = &peer;
-            state.focused_surface = target.id;
-
-            state.input->set_focused(true);
-            deliver_input();
         }
 
         damage_surface(target);
@@ -693,17 +879,32 @@ namespace {
             deliver_callbacks();
     }
 
+    client* pointer_owner_client() {
+        for (client& peer : state.clients) {
+            for (pointer& entry : peer.pointers) {
+                if (entry.focus != 0)
+                    return &peer;
+            }
+        }
+
+        return nullptr;
+    }
+
     void deliver_input() {
-        if (state.input == nullptr || state.focused == nullptr)
+        if (state.input == nullptr)
             return;
 
         platform::input_event event{};
 
         while (state.input->next(event)) {
             if (event.kind == platform::input_kind::key) {
-                for (keyboard& entry : state.focused->keyboards) {
-                    send_keyboard_key(*state.focused, entry, event.key.key,
-                                      event.key.pressed);
+                state.key_modifiers = event.key.modifiers;
+
+                if (state.focused != nullptr) {
+                    for (keyboard& entry : state.focused->keyboards) {
+                        send_keyboard_key(*state.focused, entry, event.key.key,
+                                          event.key.pressed, event.key.modifiers);
+                    }
                 }
 
                 continue;
@@ -724,34 +925,55 @@ namespace {
                                                               : y);
 
             damage_cursor();
+            update_pointer_focus();
 
-            for (pointer& entry : state.focused->pointers) {
-                send_pointer_motion(*state.focused, entry);
+            client* owner = pointer_owner_client();
+            if (owner != nullptr) {
+                for (pointer& entry : owner->pointers) {
+                    if (entry.focus != 0)
+                        send_pointer_motion(*owner, entry);
+                }
             }
 
             constexpr u32 button_codes[5] = {0x110, 0x111, 0x112, 0x113, 0x114};
             const u32     changed         = state.pointer_buttons ^ event.pointer.buttons;
 
+            if (changed != 0 && event.pointer.buttons != 0) {
+                client*  hit_owner = nullptr;
+                surface* hit =
+                    top_surface_at(state.pointer_x, state.pointer_y, &hit_owner);
+
+                if (hit != nullptr)
+                    focus_surface(*hit_owner, *hit);
+            }
+
+            owner = pointer_owner_client();
+
             for (u32 index = 0; index < 5; ++index) {
                 if ((changed & (1u << index)) == 0)
                     continue;
 
-                for (pointer& entry : state.focused->pointers) {
-                    send_pointer_button(*state.focused, entry, button_codes[index],
-                                        (event.pointer.buttons >> index) & 1);
+                if (owner != nullptr) {
+                    for (pointer& entry : owner->pointers) {
+                        if (entry.focus == 0)
+                            continue;
+
+                        send_pointer_button(*owner, entry, button_codes[index],
+                                            (event.pointer.buttons >> index) & 1);
+                    }
                 }
 
                 state.pointer_buttons ^= 1u << index;
             }
 
-            if (event.pointer.wheel != 0) {
-                for (pointer& entry : state.focused->pointers) {
-                    send_pointer_axis(*state.focused, entry,
-                                      event.pointer.wheel * 10 * 256);
+            if (event.pointer.wheel != 0 && owner != nullptr) {
+                for (pointer& entry : owner->pointers) {
+                    if (entry.focus == 0)
+                        continue;
+
+                    send_pointer_axis(*owner, entry, event.pointer.wheel * 10 * 256);
                 }
             }
-
-            state.dirty = true;
         }
     }
 
@@ -771,7 +993,7 @@ namespace {
             if (create_object(peer, id, object_registry, nullptr) != nullptr) {
                 send_global(peer, global_compositor, "wl_compositor", 1);
                 send_global(peer, global_shm, "wl_shm", 1);
-                send_global(peer, global_seat, "wl_seat", 1);
+                send_global(peer, global_seat, "wl_seat", 4);
                 send_global(peer, global_xdg, "xdg_wm_base", 1);
                 send_global(peer, global_subcompositor, "wl_subcompositor", 1);
             }
@@ -806,10 +1028,15 @@ namespace {
                 if (entry.id != 0)
                     continue;
 
-                entry.id = id;
+                entry.id      = id;
+                entry.version = version > 4 ? 4 : version;
 
-                if (create_object(peer, id, object_seat, &entry) != nullptr)
+                if (create_object(peer, id, object_seat, &entry) != nullptr) {
                     send_seat_capabilities(peer, id);
+
+                    if (entry.version >= 2)
+                        send_seat_name(peer, id);
+                }
 
                 break;
             }
@@ -957,6 +1184,11 @@ namespace {
                 state.cursor = nullptr;
 
             damage_surface(target);
+
+            target.mapped = false;
+
+            update_pointer_focus();
+
             destroy_object(peer, entry.id);
 
             target = surface{};
@@ -1027,7 +1259,8 @@ namespace {
                 if (entry_keyboard.id != 0)
                     continue;
 
-                entry_keyboard.id = id;
+                entry_keyboard.id      = id;
+                entry_keyboard.version = target.version;
 
                 if (create_object(peer, id, object_keyboard, &entry_keyboard) == nullptr)
                     return;
@@ -1046,6 +1279,9 @@ namespace {
                 message.put_u32(0);
                 send_event_with_fd(peer, message, null_fd);
                 platform::close_fd(null_fd);
+
+                if (entry_keyboard.version >= 4)
+                    send_repeat_info(peer, id);
 
                 return;
             }
@@ -1503,6 +1739,8 @@ namespace {
 
         if (state.active_clients == 0)
             state.next_z = 0;
+
+        update_pointer_focus();
     }
 
     bool receive_client(client& peer) {
