@@ -258,31 +258,19 @@ namespace {
             peer.broken = true;
     }
 
-    // Mirrors astia_input_modifier in astia/api/input.h.  The header itself is
-    // kernel-only, so the portable core keeps the bit values here.
-    namespace modifier_bits {
-        constexpr u32 shift  = 1u << 0;
-        constexpr u32 ctrl   = 1u << 1;
-        constexpr u32 alt    = 1u << 2;
-        constexpr u32 gui    = 1u << 3;
-        constexpr u32 caps   = 1u << 4;
-        constexpr u32 num    = 1u << 5;
-        constexpr u32 scroll = 1u << 6;
-    } // namespace modifier_bits
-
     u32 xkb_depressed(u32 mask) {
         u32 result = 0;
 
-        if ((mask & modifier_bits::shift) != 0)
+        if ((mask & platform::modifier::shift) != 0)
             result |= 1;
 
-        if ((mask & modifier_bits::ctrl) != 0)
+        if ((mask & platform::modifier::ctrl) != 0)
             result |= 4;
 
-        if ((mask & modifier_bits::alt) != 0)
+        if ((mask & platform::modifier::alt) != 0)
             result |= 8;
 
-        if ((mask & modifier_bits::gui) != 0)
+        if ((mask & platform::modifier::gui) != 0)
             result |= 64;
 
         return result;
@@ -291,13 +279,13 @@ namespace {
     u32 xkb_locked(u32 mask) {
         u32 result = 0;
 
-        if ((mask & modifier_bits::caps) != 0)
+        if ((mask & platform::modifier::caps) != 0)
             result |= 2;
 
-        if ((mask & modifier_bits::num) != 0)
+        if ((mask & platform::modifier::num) != 0)
             result |= 16;
 
-        if ((mask & modifier_bits::scroll) != 0)
+        if ((mask & platform::modifier::scroll) != 0)
             result |= 32;
 
         return result;

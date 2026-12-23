@@ -19,6 +19,18 @@ namespace platform {
         uint32_t buttons;
     };
 
+    /// Mirrors astia_input_modifier in the kernel's astia/api/input.h.  That
+    /// header is kernel-only, so the portable seam owns the values here.
+    namespace modifier {
+        constexpr uint32_t shift  = 1u << 0;
+        constexpr uint32_t ctrl   = 1u << 1;
+        constexpr uint32_t alt    = 1u << 2;
+        constexpr uint32_t gui    = 1u << 3;
+        constexpr uint32_t caps   = 1u << 4;
+        constexpr uint32_t num    = 1u << 5;
+        constexpr uint32_t scroll = 1u << 6;
+    } // namespace modifier
+
     enum class input_kind : uint8_t {
         key,
         pointer,
