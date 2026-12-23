@@ -215,7 +215,7 @@ namespace {
                     client.have_shm = true;
                 }
                 else if (name == global_seat && strcmp(interface, "wl_seat") == 0) {
-                    bind_global(client.fd, name, interface, 1, seat_id);
+                    bind_global(client.fd, name, interface, 4, seat_id);
 
                     client.have_seat = true;
                 }

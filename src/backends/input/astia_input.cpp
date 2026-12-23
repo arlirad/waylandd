@@ -65,10 +65,11 @@ namespace backend {
                 _length -= sizeof record;
 
                 if (record.type == ASTIA_INPUT_KEY) {
-                    event             = platform::input_event{};
-                    event.kind        = platform::input_kind::key;
-                    event.key.key     = record.code;
-                    event.key.pressed = record.value != 0;
+                    event               = platform::input_event{};
+                    event.kind          = platform::input_kind::key;
+                    event.key.key       = record.code;
+                    event.key.pressed   = record.value != 0;
+                    event.key.modifiers = record.modifiers;
 
                     return true;
                 }
