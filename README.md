@@ -61,3 +61,8 @@ It is freestanding C++ (no C++ standard library); libc supplies the C runtime.
 small init, boots the result through GRUB in QEMU (so the kernel gets a linear
 framebuffer), and checks that the client committed an SHM rectangle and both
 processes exited cleanly.
+
+When the kernel carries the combined `ps2` module, the harness also injects
+mouse motion and a button through QMP and the client requires the pointer
+events.  With the older keyboard-only module it stays on the key path, and
+without either it falls back to the compositor's injection hooks.
