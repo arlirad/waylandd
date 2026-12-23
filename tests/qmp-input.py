@@ -64,6 +64,8 @@ for item in commands:
             "execute": "human-monitor-command",
             "arguments": {"command-line": "mouse_button %s" % rest},
         })
+    elif kind == "sleep":
+        time.sleep(float(rest))
     else:
         raise SystemExit("unknown input command: %s" % item)
 

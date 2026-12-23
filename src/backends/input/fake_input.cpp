@@ -16,16 +16,24 @@ namespace backend {
             return true;
         }
 
-        if (!_inject_pointer || _pointer_sent)
+        if (!_inject_pointer || _pointer_stage >= 5)
             return false;
 
-        _pointer_sent         = true;
         event                 = platform::input_event{};
         event.kind            = platform::input_kind::pointer;
-        event.pointer.dx      = 5;
-        event.pointer.dy      = 7;
-        event.pointer.wheel   = -1;
-        event.pointer.buttons = 1;
+        event.pointer.buttons = _pointer_stage < 4 ? 1 : 0;
+
+        if (_pointer_stage == 0) {
+            event.pointer.dx    = 5;
+            event.pointer.dy    = 7;
+            event.pointer.wheel = -1;
+        }
+        else if (_pointer_stage < 4) {
+            event.pointer.dx = 10;
+            event.pointer.dy = 10;
+        }
+
+        ++_pointer_stage;
 
         return true;
     }

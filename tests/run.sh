@@ -135,7 +135,7 @@ if [ "$real_input" -eq 1 ]; then
     done
     if [ "$mouse_input" -eq 1 ]; then
         "$python" "$root/tests/qmp-input.py" "$qmp" \
-            key:a key:a key:a move:20:10 button:1 button:0
+            key:a key:a key:a move:20:10 button:1 sleep:1 move:10:10 sleep:0.5 move:10:10 sleep:0.5 move:10:10 sleep:0.5 button:0
     else
         "$python" "$root/tests/qmp-input.py" "$qmp" key:a key:a key:a
     fi
@@ -149,6 +149,11 @@ cat "$log"
 
 if [ "$status" -ne 1 ]; then
     echo "wayland smoke: qemu status $status" >&2
+    exit 1
+fi
+
+if [ "$mouse_input" -eq 1 ] && ! grep -qF "compositor: moved to" "$log"; then
+    echo "wayland smoke: window did not move" >&2
     exit 1
 fi
 
