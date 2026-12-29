@@ -62,6 +62,13 @@ if [ -f "$sysroot/lib/libwayland-client.so" ] &&
     wayland=1
 fi
 
+protocols=0
+if [ "$wayland" -eq 1 ] &&
+    [ -f "$sysroot/lib/include/wayland-protocols/xdg-shell-client-protocol.h" ] &&
+    [ -f "$sysroot/share/wayland-protocols/generated/xdg-shell-protocol.c" ]; then
+    protocols=1
+fi
+
 mkdir -p "$out/obj" "$out/bin"
 
 compile() {
@@ -131,13 +138,18 @@ if [ "$vulkan" -eq 1 ] && [ "$wayland" -eq 1 ]; then
         "$crt0" "$builtins" "$out/obj/client-vulkan.o" "$out/obj/vulkan_frame.o" \
         "$sysroot/lib/libvulkan.so" "$sysroot/lib/libc.so"
 
-    compile_c_pie -c "$root/tests/wsi_client.c" -o "$out/obj/wsi_client.o"
-    "$clang" --target="$target" -nostdlib -Wl,-Bdynamic -Wl,-pie -Wl,-e,_start \
-        -Wl,--dynamic-linker=/lib/ld.astia.so -Wl,-rpath-link,"$sysroot/lib" \
-        -Wl,--allow-shlib-undefined -o "$out/bin/wayland-wsi-client" \
-        "$crt0" "$builtins" "$out/obj/wsi_client.o" \
-        "$sysroot/lib/libvulkan.so" "$sysroot/lib/libwayland-client.so" \
-        "$sysroot/lib/libc.so"
+    if [ "$protocols" -eq 1 ]; then
+        compile_c_pie -c \
+            "$sysroot/share/wayland-protocols/generated/xdg-shell-protocol.c" \
+            -o "$out/obj/xdg-shell-protocol.o"
+        compile_c_pie -c "$root/tests/wsi_client.c" -o "$out/obj/wsi_client.o"
+        "$clang" --target="$target" -nostdlib -Wl,-Bdynamic -Wl,-pie -Wl,-e,_start \
+            -Wl,--dynamic-linker=/lib/ld.astia.so -Wl,-rpath-link,"$sysroot/lib" \
+            -Wl,--allow-shlib-undefined -o "$out/bin/wayland-wsi-client" \
+            "$crt0" "$builtins" "$out/obj/wsi_client.o" "$out/obj/xdg-shell-protocol.o" \
+            "$sysroot/lib/libvulkan.so" "$sysroot/lib/libwayland-client.so" \
+            "$sysroot/lib/libc.so"
+    fi
 fi
 
 printf 'built Wayland compositor:'

@@ -41,9 +41,11 @@ else
         real_input=1
     fi
 fi
-if [ "$vulkan" -eq 1 ] || [ "$wsi" -eq 1 ]; then
+if [ "$vulkan" -eq 1 ]; then
     real_input=0
     mouse_input=0
+fi
+if [ "$vulkan" -eq 1 ] || [ "$wsi" -eq 1 ]; then
     qemu_display=${WAYLAND_QEMU_DISPLAY:-egl-headless}
     qemu_vga=${WAYLAND_QEMU_VGA:--device virtio-vga-gl,blob=on,venus=on,hostmem=64M}
 fi
@@ -78,6 +80,17 @@ if [ "$vulkan" -eq 1 ] || [ "$wsi" -eq 1 ]; then
     done
 fi
 
+if [ "$wsi" -eq 1 ]; then
+    for required in \
+        "$sysroot/lib/include/wayland-protocols/xdg-shell-client-protocol.h" \
+        "$sysroot/share/wayland-protocols/generated/xdg-shell-protocol.c"; do
+        test -f "$required" || {
+            echo "wayland WSI smoke input missing: $required" >&2
+            exit 1
+        }
+    done
+fi
+
 command -v "$grub_mkrescue" >/dev/null || {
     echo "wayland smoke: $grub_mkrescue missing" >&2
     exit 1
@@ -95,6 +108,9 @@ common="--target=$target -ffreestanding -fno-builtin -fno-pic -fno-pie \
 runner_flags=
 if [ "$wsi" -eq 1 ]; then
     runner_flags="-DWAYLAND_WSI_CLIENT=1"
+    if [ "$mouse_input" -eq 1 ]; then
+        runner_flags="$runner_flags -DWAYLAND_WSI_RESIZE=1"
+    fi
 elif [ "$vulkan" -eq 1 ]; then
     runner_flags="-DWAYLAND_VULKAN_CLIENT=1"
 else
@@ -203,7 +219,8 @@ if [ "$status" -ne 1 ]; then
     exit 1
 fi
 
-if [ "$mouse_input" -eq 1 ] && ! grep -qF "compositor: moved to" "$log"; then
+if [ "$mouse_input" -eq 1 ] && [ "$wsi" -eq 0 ] &&
+    ! grep -qF "compositor: moved to" "$log"; then
     echo "wayland smoke: window did not move" >&2
     exit 1
 fi
@@ -221,13 +238,23 @@ if [ "$vulkan" -eq 1 ] && ! grep -qF "VULKAN_FRAME_OK" "$log"; then
 fi
 
 if [ "$wsi" -eq 1 ]; then
-    if ! grep -qF "VK_WSI_OK" "$log"; then
-        echo "wayland smoke: missing Vulkan WSI presentation" >&2
-        exit 1
-    fi
-    if ! grep -qF "compositor: dmabuf imported" "$log"; then
-        echo "wayland smoke: compositor did not import the dmabuf" >&2
-        exit 1
+    for pattern in "VK_WSI_OK" "compositor: dmabuf imported" \
+        "wsi: triangle verified" "wsi: present mode FIFO" \
+        "wsi: present mode MAILBOX" "wsi: present mode IMMEDIATE" \
+        "wsi: frame callback ok"; do
+        if ! grep -qF "$pattern" "$log"; then
+            echo "wayland smoke: missing output: $pattern" >&2
+            exit 1
+        fi
+    done
+
+    if [ "$mouse_input" -eq 1 ]; then
+        for pattern in "compositor: resized to" "wsi: resized"; do
+            if ! grep -qF "$pattern" "$log"; then
+                echo "wayland smoke: missing resize output: $pattern" >&2
+                exit 1
+            fi
+        done
     fi
 fi
 

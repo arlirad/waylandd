@@ -96,7 +96,12 @@ int main() {
     if (client == 0) {
 #if defined(WAYLAND_WSI_CLIENT)
         const char* executable = "/bin/wayland-wsi-client";
+#if defined(WAYLAND_WSI_RESIZE)
+        char* arguments[] = {(char*) "wayland-wsi-client", (char*) socket_path,
+                             (char*) "--resize-test", NULL};
+#else
         char* arguments[] = {(char*) "wayland-wsi-client", (char*) socket_path, NULL};
+#endif
 #elif defined(WAYLAND_VULKAN_CLIENT)
         const char* executable = "/bin/wayland-vulkan-client";
         char* arguments[] = {(char*) "wayland-vulkan-client", (char*) socket_path, NULL};

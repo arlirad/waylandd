@@ -26,43 +26,46 @@ namespace {
     using wl::u8;
     using wl::usz;
 
-    constexpr u32 max_clients       = 4;
-    constexpr u32 max_objects       = 128;
-    constexpr u32 max_pools         = 4;
-    constexpr u32 max_buffers       = 16;
-    constexpr u32 max_surfaces      = 8;
-    constexpr u32 max_seats         = 2;
-    constexpr u32 max_keyboards     = 4;
-    constexpr u32 max_pointers      = 4;
-    constexpr u32 max_xdg_surfaces  = 8;
-    constexpr u32 max_xdg_toplevels = 8;
-    constexpr u32 max_subsurfaces   = 8;
-    constexpr u32 max_positioners   = 4;
-    constexpr u32 max_popups        = 8;
-    constexpr u32 max_fds           = 8;
-    constexpr u32 max_dmabuf_params = 8;
+    constexpr u32 max_clients         = 4;
+    constexpr u32 max_objects         = 256;
+    constexpr u32 max_pools           = 4;
+    constexpr u32 max_buffers         = 16;
+    constexpr u32 max_surfaces        = 8;
+    constexpr u32 max_seats           = 2;
+    constexpr u32 max_keyboards       = 4;
+    constexpr u32 max_pointers        = 4;
+    constexpr u32 max_xdg_surfaces    = 8;
+    constexpr u32 max_xdg_toplevels   = 8;
+    constexpr u32 max_subsurfaces     = 8;
+    constexpr u32 max_positioners     = 4;
+    constexpr u32 max_popups          = 8;
+    constexpr u32 max_fds             = 8;
+    constexpr u32 max_dmabuf_params   = 8;
+    constexpr u32 max_frame_callbacks = 8;
 
-    constexpr u32 object_display       = 1;
-    constexpr u32 object_registry      = 2;
-    constexpr u32 object_callback      = 3;
-    constexpr u32 object_compositor    = 4;
-    constexpr u32 object_surface       = 5;
-    constexpr u32 object_region        = 6;
-    constexpr u32 object_shm           = 7;
-    constexpr u32 object_pool          = 8;
-    constexpr u32 object_buffer        = 9;
-    constexpr u32 object_seat          = 10;
-    constexpr u32 object_keyboard      = 11;
-    constexpr u32 object_xdg_base      = 12;
-    constexpr u32 object_xdg_surface   = 13;
-    constexpr u32 object_xdg_toplevel  = 14;
-    constexpr u32 object_pointer       = 15;
-    constexpr u32 object_subcompositor = 16;
-    constexpr u32 object_subsurface    = 17;
-    constexpr u32 object_positioner    = 18;
-    constexpr u32 object_popup         = 19;
-    constexpr u32 object_dmabuf        = 20;
-    constexpr u32 object_dmabuf_params = 21;
+    constexpr u32 object_display         = 1;
+    constexpr u32 object_registry        = 2;
+    constexpr u32 object_callback        = 3;
+    constexpr u32 object_compositor      = 4;
+    constexpr u32 object_surface         = 5;
+    constexpr u32 object_region          = 6;
+    constexpr u32 object_shm             = 7;
+    constexpr u32 object_pool            = 8;
+    constexpr u32 object_buffer          = 9;
+    constexpr u32 object_seat            = 10;
+    constexpr u32 object_keyboard        = 11;
+    constexpr u32 object_xdg_base        = 12;
+    constexpr u32 object_xdg_surface     = 13;
+    constexpr u32 object_xdg_toplevel    = 14;
+    constexpr u32 object_pointer         = 15;
+    constexpr u32 object_subcompositor   = 16;
+    constexpr u32 object_subsurface      = 17;
+    constexpr u32 object_positioner      = 18;
+    constexpr u32 object_popup           = 19;
+    constexpr u32 object_dmabuf          = 20;
+    constexpr u32 object_dmabuf_params   = 21;
+    constexpr u32 object_tearing_manager = 22;
+    constexpr u32 object_tearing         = 23;
 
     constexpr u32 global_compositor    = 1;
     constexpr u32 global_shm           = 2;
@@ -70,6 +73,7 @@ namespace {
     constexpr u32 global_xdg           = 4;
     constexpr u32 global_subcompositor = 5;
     constexpr u32 global_dmabuf        = 6;
+    constexpr u32 global_tearing       = 7;
 
     constexpr u32 seat_pointer_capability  = 1;
     constexpr u32 seat_keyboard_capability = 2;
@@ -135,7 +139,7 @@ namespace {
         u32          z;
         buffer*      attached;
         buffer*      current;
-        u32          frame_callback;
+        u32          frame_callbacks[max_frame_callbacks];
         u32          visible_width;
         u32          visible_height;
         xdg_surface* role;
@@ -476,13 +480,13 @@ namespace {
         send_event(peer, message);
     }
 
-    void send_xdg_configure(client& peer, xdg_surface& target) {
+    void send_xdg_configure(client& peer, xdg_surface& target, i32 width, i32 height) {
         if (target.toplevel_id != 0) {
             wl::writer toplevel;
 
             toplevel.begin(target.toplevel_id, 0);
-            toplevel.put_i32(0);
-            toplevel.put_i32(0);
+            toplevel.put_i32(width);
+            toplevel.put_i32(height);
             toplevel.put_u32(0);
             send_event(peer, toplevel);
         }
@@ -555,6 +559,11 @@ namespace {
         message.begin(id, 0);
         message.put_u32(serial);
         send_event(peer, message);
+    }
+
+    void finish_callback(client& peer, u32 id, u32 serial) {
+        send_callback_done(peer, id, serial);
+        destroy_object(peer, id);
     }
 
     void send_buffer_release(client& peer, u32 id) {
@@ -878,12 +887,17 @@ namespace {
     void deliver_callbacks() {
         for (client& peer : state.clients) {
             for (surface& item : peer.surfaces) {
-                if (!item.mapped || item.frame_callback == 0)
+                if (!item.mapped)
                     continue;
 
-                send_callback_done(peer, item.frame_callback, ++state.serial);
+                for (u32& callback : item.frame_callbacks) {
+                    if (callback == 0)
+                        continue;
 
-                item.frame_callback = 0;
+                    finish_callback(peer, callback, ++state.serial);
+
+                    callback = 0;
+                }
             }
         }
     }
@@ -940,6 +954,17 @@ namespace {
             state.present_pending = true;
         else
             deliver_callbacks();
+    }
+
+    client* owner_of_surface(surface* target) {
+        for (client& peer : state.clients) {
+            for (surface& item : peer.surfaces) {
+                if (&item == target)
+                    return &peer;
+            }
+        }
+
+        return nullptr;
     }
 
     client* pointer_owner_client() {
@@ -1040,6 +1065,15 @@ namespace {
                     state.grabbed->visible_width  = static_cast<u32>(width);
                     state.grabbed->visible_height = static_cast<u32>(height);
 
+                    if (state.grabbed->role != nullptr &&
+                        state.grabbed->role->toplevel_id != 0) {
+                        client* owner = owner_of_surface(state.grabbed);
+                        if (owner != nullptr)
+                            send_xdg_configure(*owner, *state.grabbed->role,
+                                               static_cast<i32>(width),
+                                               static_cast<i32>(height));
+                    }
+
                     report("compositor: resized to %ldx%ld\n", width, height);
                 }
 
@@ -1108,7 +1142,7 @@ namespace {
             const u32 id = arguments.get_u32();
 
             if (create_object(peer, id, object_callback, nullptr) != nullptr)
-                send_callback_done(peer, id, ++state.serial);
+                finish_callback(peer, id, ++state.serial);
 
             return;
         }
@@ -1123,6 +1157,7 @@ namespace {
                 send_global(peer, id, global_xdg, "xdg_wm_base", 1);
                 send_global(peer, id, global_subcompositor, "wl_subcompositor", 1);
                 send_global(peer, id, global_dmabuf, "zwp_linux_dmabuf_v1", 3);
+                send_global(peer, id, global_tearing, "wp_tearing_control_manager_v1", 1);
             }
         }
     }
@@ -1179,9 +1214,20 @@ namespace {
             if (create_object(peer, id, object_dmabuf, nullptr) != nullptr)
                 send_dmabuf_formats(peer, id);
         }
+        else if (name == global_tearing &&
+                 strcmp(interface, "wp_tearing_control_manager_v1") == 0) {
+            create_object(peer, id, object_tearing_manager, nullptr);
+        }
     }
 
-    void handle_compositor(client& peer, u32 opcode, wl::reader& arguments) {
+    void handle_compositor(client& peer, u32 opcode, wl::reader& arguments,
+                           object& entry) {
+        if (opcode == 2) {
+            destroy_object(peer, entry.id);
+
+            return;
+        }
+
         const u32 id = arguments.get_u32();
 
         if (opcode == 0) {
@@ -1491,6 +1537,13 @@ namespace {
             if (target.current != nullptr)
                 send_buffer_release(peer, target.current->id);
 
+            for (u32& callback : target.frame_callbacks) {
+                if (callback != 0)
+                    destroy_object(peer, callback);
+
+                callback = 0;
+            }
+
             if (state.cursor == &target)
                 state.cursor = nullptr;
 
@@ -1530,8 +1583,15 @@ namespace {
         if (opcode == 3) {
             const u32 id = arguments.get_u32();
 
-            if (create_object(peer, id, object_callback, nullptr) != nullptr)
-                target.frame_callback = id;
+            for (u32& callback : target.frame_callbacks) {
+                if (callback != 0)
+                    continue;
+
+                if (create_object(peer, id, object_callback, nullptr) != nullptr)
+                    callback = id;
+
+                return;
+            }
 
             return;
         }
@@ -1667,9 +1727,9 @@ namespace {
         damage_cursor();
     }
 
-    void handle_xdg_base(client& peer, u32 opcode, wl::reader& arguments) {
+    void handle_xdg_base(client& peer, u32 opcode, wl::reader& arguments, object& entry) {
         if (opcode == 0) {
-            destroy_object(peer, arguments.get_u32());
+            destroy_object(peer, entry.id);
 
             return;
         }
@@ -1743,7 +1803,7 @@ namespace {
                 target.toplevel_id      = id;
 
                 (void) create_object(peer, id, object_xdg_toplevel, &toplevel);
-                send_xdg_configure(peer, target);
+                send_xdg_configure(peer, target, 0, 0);
 
                 return;
             }
@@ -1803,7 +1863,7 @@ namespace {
                 configure.put_i32(static_cast<i32>(item.height));
                 send_event(peer, configure);
 
-                send_xdg_configure(peer, target);
+                send_xdg_configure(peer, target, 0, 0);
 
                 return;
             }
@@ -1852,6 +1912,35 @@ namespace {
         state.resize_start_height = window->current->height;
         state.resize_start_x      = state.pointer_x;
         state.resize_start_y      = state.pointer_y;
+    }
+
+    void handle_tearing_manager(client& peer, u32 opcode, wl::reader& arguments,
+                                object& entry) {
+        if (opcode == 0) {
+            destroy_object(peer, entry.id);
+
+            return;
+        }
+
+        if (opcode != 1)
+            return;
+
+        const u32 id = arguments.get_u32();
+
+        arguments.get_u32(); // surface
+
+        (void) create_object(peer, id, object_tearing, nullptr);
+    }
+
+    void handle_tearing(client& peer, u32 opcode, wl::reader& arguments, object& entry) {
+        if (opcode == 1) {
+            destroy_object(peer, entry.id);
+
+            return;
+        }
+
+        if (opcode == 0)
+            arguments.get_u32(); // presentation hint
     }
 
     void handle_positioner(client& peer, u32 opcode, wl::reader& arguments,
@@ -1983,7 +2072,7 @@ namespace {
             handle_registry(peer, header.opcode, arguments);
             break;
         case object_compositor:
-            handle_compositor(peer, header.opcode, arguments);
+            handle_compositor(peer, header.opcode, arguments, *entry);
             break;
         case object_shm:
             handle_shm(peer, header.opcode, arguments);
@@ -1998,6 +2087,14 @@ namespace {
             if (header.opcode == 0) {
                 auto* target = static_cast<buffer*>(entry->data);
 
+                for (surface& item : peer.surfaces) {
+                    if (item.current == target)
+                        item.current = nullptr;
+
+                    if (item.attached == target)
+                        item.attached = nullptr;
+                }
+
                 destroy_object(peer, header.object);
                 release_buffer(*target);
             }
@@ -2008,6 +2105,12 @@ namespace {
             break;
         case object_dmabuf_params:
             handle_dmabuf_params(peer, header.opcode, arguments, *entry);
+            break;
+        case object_tearing_manager:
+            handle_tearing_manager(peer, header.opcode, arguments, *entry);
+            break;
+        case object_tearing:
+            handle_tearing(peer, header.opcode, arguments, *entry);
             break;
         case object_seat:
             handle_seat(peer, header.opcode, arguments, *entry);
@@ -2031,7 +2134,7 @@ namespace {
             handle_popup(peer, header.opcode, *entry);
             break;
         case object_xdg_base:
-            handle_xdg_base(peer, header.opcode, arguments);
+            handle_xdg_base(peer, header.opcode, arguments, *entry);
             break;
         case object_xdg_surface:
             handle_xdg_surface(peer, header.opcode, arguments, *entry);

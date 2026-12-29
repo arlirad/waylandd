@@ -13,9 +13,12 @@ The server core implements:
 - `wl_surface` (`attach`, `damage`, `frame`, `commit`, `destroy`)
 - `wl_shm` (`create_pool`), `wl_shm_pool` (`create_buffer`, `destroy`)
 - `zwp_linux_dmabuf_v1` (v3, linear XRGB8888/ARGB8888 dmabuf import)
+- `wp_tearing_control_manager_v1` (immediate/async presentation hints)
 - `wl_buffer` (`destroy`, `release`)
-- `wl_seat` (keyboard capability), `wl_keyboard` (keymap, enter, key)
-- `xdg_wm_base`, `xdg_surface` (configure/ack), `xdg_toplevel` (configure, map)
+- `wl_seat` (keyboard and pointer capabilities), `wl_keyboard` (keymap, enter,
+  key), `wl_pointer` (enter, leave, motion, button, axis)
+- `xdg_wm_base`, `xdg_surface` (configure/ack), `xdg_toplevel` (configure with
+  resize dimensions, move, resize, map)
 
 Surfaces are presented by copying shared-memory pixels into a `/dev/gfx`
 scanout buffer and flipping it at vertical blank. The compositor takes display
@@ -80,7 +83,18 @@ ASTIA_KERNEL=... ASTIA_INITRD=... \
 tests/run.sh
 ```
 
-Set `WAYLAND_WSI=1` instead to exercise a real `VK_KHR_wayland_surface`
-swapchain: the client creates a `wl_surface` through `libwayland-client`, lets
-Mesa create a dmabuf-backed swapchain, and presents a cleared frame that the
-compositor imports through `zwp_linux_dmabuf_v1`.
+Set `WAYLAND_WSI=1` instead to exercise the xdg-shell Vulkan WSI demo.  It
+creates a `wl_surface`, `xdg_surface` and `xdg_toplevel` through
+`libwayland-client` and the pre-generated `xdg-shell` protocol bindings, lets
+Mesa create dmabuf-backed swapchains, and renders a triangle through the Venus
+ICD on the swapchain images.  The client cycles FIFO, MAILBOX and IMMEDIATE
+present modes (recreating the swapchain for each), verifies the rendered
+triangle with a swapchain readback, waits for a frame callback, and with the
+PS/2 mouse test input drives an interactive resize that arrives as an
+`xdg_toplevel.configure`, recreates the swapchain and renders the resized
+frame.  The compositor imports the dmabufs through `zwp_linux_dmabuf_v1`.
+
+The `wayland` package includes the Astia `wayland-scanner`, and
+`wayland-protocols` ships pre-generated stable protocol headers and private
+code alongside the XML definitions, so clients can build without running the
+scanner during the build.
