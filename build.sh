@@ -54,6 +54,14 @@ if [ -f "$sysroot/lib/libvulkan.so" ] &&
     vulkan=1
 fi
 
+wayland=0
+if [ -f "$sysroot/lib/libwayland-client.so" ] &&
+    [ -f "$sysroot/lib/libwayland-client.so.0" ] &&
+    [ -f "$sysroot/lib/include/wayland-client.h" ] &&
+    [ -f "$sysroot/lib/include/wayland-client-protocol.h" ]; then
+    wayland=1
+fi
+
 mkdir -p "$out/obj" "$out/bin"
 
 compile() {
@@ -95,7 +103,7 @@ compile -c "$root/tests/client.cpp" -o "$out/obj/client.o"
     -o "$out/bin/wayland-client" "$crt0" "$out/obj/client.o" \
     "$sysroot/lib/libastia_libc.a" "$builtins"
 
-if [ "$vulkan" -eq 1 ]; then
+if [ "$vulkan" -eq 1 ] && [ "$wayland" -eq 1 ]; then
     compile_c_pie() {
         # shellcheck disable=SC2086
         "$clang" --target="$target" -DWAYLAND_CROSS=1 -ffreestanding -fno-builtin \
@@ -122,6 +130,14 @@ if [ "$vulkan" -eq 1 ]; then
         -Wl,--allow-shlib-undefined -o "$out/bin/wayland-vulkan-client" \
         "$crt0" "$builtins" "$out/obj/client-vulkan.o" "$out/obj/vulkan_frame.o" \
         "$sysroot/lib/libvulkan.so" "$sysroot/lib/libc.so"
+
+    compile_c_pie -c "$root/tests/wsi_client.c" -o "$out/obj/wsi_client.o"
+    "$clang" --target="$target" -nostdlib -Wl,-Bdynamic -Wl,-pie -Wl,-e,_start \
+        -Wl,--dynamic-linker=/lib/ld.astia.so -Wl,-rpath-link,"$sysroot/lib" \
+        -Wl,--allow-shlib-undefined -o "$out/bin/wayland-wsi-client" \
+        "$crt0" "$builtins" "$out/obj/wsi_client.o" \
+        "$sysroot/lib/libvulkan.so" "$sysroot/lib/libwayland-client.so" \
+        "$sysroot/lib/libc.so"
 fi
 
 printf 'built Wayland compositor:'

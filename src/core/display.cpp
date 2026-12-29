@@ -40,6 +40,7 @@ namespace {
     constexpr u32 max_positioners   = 4;
     constexpr u32 max_popups        = 8;
     constexpr u32 max_fds           = 8;
+    constexpr u32 max_dmabuf_params = 8;
 
     constexpr u32 object_display       = 1;
     constexpr u32 object_registry      = 2;
@@ -60,18 +61,24 @@ namespace {
     constexpr u32 object_subsurface    = 17;
     constexpr u32 object_positioner    = 18;
     constexpr u32 object_popup         = 19;
+    constexpr u32 object_dmabuf        = 20;
+    constexpr u32 object_dmabuf_params = 21;
 
     constexpr u32 global_compositor    = 1;
     constexpr u32 global_shm           = 2;
     constexpr u32 global_seat          = 3;
     constexpr u32 global_xdg           = 4;
     constexpr u32 global_subcompositor = 5;
+    constexpr u32 global_dmabuf        = 6;
 
     constexpr u32 seat_pointer_capability  = 1;
     constexpr u32 seat_keyboard_capability = 2;
 
     constexpr u32 format_xrgb8888 = 1;
     constexpr u32 format_argb8888 = 2;
+
+    constexpr u32 drm_format_xrgb8888 = 0x34325258u;
+    constexpr u32 drm_format_argb8888 = 0x34325241u;
 
     struct rect {
         u32 x;
@@ -94,6 +101,14 @@ namespace {
         void* mapping;
     };
 
+    struct dmabuf_params {
+        u32 id;
+        int fd;
+        u32 offset;
+        u32 stride;
+        u64 modifier;
+    };
+
     struct buffer {
         u32   id;
         pool* owner;
@@ -102,6 +117,9 @@ namespace {
         u32   height;
         u32   stride;
         u32   format;
+        void* mapping;
+        int   fd;
+        u32   mapping_size;
     };
 
     struct xdg_surface;
@@ -186,25 +204,26 @@ namespace {
     };
 
     struct client {
-        int          fd;
-        bool         used;
-        bool         broken;
-        u8           input[16384];
-        u32          input_length;
-        int          pending_fds[max_fds];
-        u32          pending_fd_count;
-        object       objects[max_objects];
-        pool         pools[max_pools];
-        buffer       buffers[max_buffers];
-        surface      surfaces[max_surfaces];
-        seat         seats[max_seats];
-        keyboard     keyboards[max_keyboards];
-        pointer      pointers[max_pointers];
-        xdg_surface  xdg_surfaces[max_xdg_surfaces];
-        xdg_toplevel xdg_toplevels[max_xdg_toplevels];
-        positioner   positioners[max_positioners];
-        popup        popups[max_popups];
-        subsurface   subsurfaces[max_subsurfaces];
+        int           fd;
+        bool          used;
+        bool          broken;
+        u8            input[16384];
+        u32           input_length;
+        int           pending_fds[max_fds];
+        u32           pending_fd_count;
+        object        objects[max_objects];
+        pool          pools[max_pools];
+        buffer        buffers[max_buffers];
+        dmabuf_params dmabufs[max_dmabuf_params];
+        surface       surfaces[max_surfaces];
+        seat          seats[max_seats];
+        keyboard      keyboards[max_keyboards];
+        pointer       pointers[max_pointers];
+        xdg_surface   xdg_surfaces[max_xdg_surfaces];
+        xdg_toplevel  xdg_toplevels[max_xdg_toplevels];
+        positioner    positioners[max_positioners];
+        popup         popups[max_popups];
+        subsurface    subsurfaces[max_subsurfaces];
     };
 
     struct server_state {
@@ -519,10 +538,11 @@ namespace {
             *entry = object{};
     }
 
-    void send_global(client& peer, u32 name, const char* interface, u32 version) {
+    void send_global(client& peer, u32 registry, u32 name, const char* interface,
+                     u32 version) {
         wl::writer message;
 
-        message.begin(2, 0);
+        message.begin(registry, 0);
         message.put_u32(name);
         message.put_string(interface);
         message.put_u32(version);
@@ -556,10 +576,40 @@ namespace {
         }
     }
 
+    void send_dmabuf_formats(client& peer, u32 id) {
+        constexpr u32 formats[] = {drm_format_xrgb8888, drm_format_argb8888};
+
+        for (u32 format : formats) {
+            wl::writer message;
+
+            message.begin(id, 0);
+            message.put_u32(format);
+            send_event(peer, message);
+        }
+
+        for (u32 format : formats) {
+            wl::writer message;
+
+            message.begin(id, 1);
+            message.put_u32(format);
+            message.put_u32(0);
+            message.put_u32(0);
+            send_event(peer, message);
+        }
+    }
+
+    const u8* buffer_pixels(const buffer& source) {
+        const u8* mapping = static_cast<const u8*>(
+            source.owner != nullptr ? source.owner->mapping : source.mapping);
+
+        return mapping == nullptr ? nullptr : mapping + source.offset;
+    }
+
     platform::frame_view view_of(const buffer& source) {
-        return platform::frame_view{
-            reinterpret_cast<const u8*>(source.owner->mapping) + source.offset,
-            source.width, source.height, source.stride, source.format};
+        const u8* pixels = buffer_pixels(source);
+
+        return platform::frame_view{pixels, source.width, source.height, source.stride,
+                                    source.format};
     }
 
     void deliver_input();
@@ -807,8 +857,11 @@ namespace {
         if (area.width == 0 || area.height == 0)
             return;
 
-        const u8* from = reinterpret_cast<const u8*>(source.owner->mapping) +
-                         source.offset + static_cast<usz>(area.y - y) * source.stride +
+        const u8* source_pixels = buffer_pixels(source);
+        if (source_pixels == nullptr)
+            return;
+
+        const u8* from = source_pixels + static_cast<usz>(area.y - y) * source.stride +
                          (area.x - x) * 4;
 
         u32* const pixels = state.canvas;
@@ -1064,11 +1117,12 @@ namespace {
             const u32 id = arguments.get_u32();
 
             if (create_object(peer, id, object_registry, nullptr) != nullptr) {
-                send_global(peer, global_compositor, "wl_compositor", 1);
-                send_global(peer, global_shm, "wl_shm", 1);
-                send_global(peer, global_seat, "wl_seat", 4);
-                send_global(peer, global_xdg, "xdg_wm_base", 1);
-                send_global(peer, global_subcompositor, "wl_subcompositor", 1);
+                send_global(peer, id, global_compositor, "wl_compositor", 1);
+                send_global(peer, id, global_shm, "wl_shm", 1);
+                send_global(peer, id, global_seat, "wl_seat", 4);
+                send_global(peer, id, global_xdg, "xdg_wm_base", 1);
+                send_global(peer, id, global_subcompositor, "wl_subcompositor", 1);
+                send_global(peer, id, global_dmabuf, "zwp_linux_dmabuf_v1", 3);
             }
         }
     }
@@ -1121,6 +1175,10 @@ namespace {
                  strcmp(interface, "wl_subcompositor") == 0) {
             create_object(peer, id, object_subcompositor, nullptr);
         }
+        else if (name == global_dmabuf && strcmp(interface, "zwp_linux_dmabuf_v1") == 0) {
+            if (create_object(peer, id, object_dmabuf, nullptr) != nullptr)
+                send_dmabuf_formats(peer, id);
+        }
     }
 
     void handle_compositor(client& peer, u32 opcode, wl::reader& arguments) {
@@ -1150,11 +1208,8 @@ namespace {
         if (opcode != 0)
             return;
 
-        const u32 id       = arguments.get_u32();
-        const u32 fd_index = arguments.get_u32();
-        const u32 size     = arguments.get_u32();
-
-        (void) fd_index;
+        const u32 id   = arguments.get_u32();
+        const u32 size = arguments.get_u32();
 
         if (peer.pending_fd_count == 0 || size == 0) {
             report("compositor: shm pool without a descriptor\n");
@@ -1236,6 +1291,189 @@ namespace {
 
             return;
         }
+    }
+
+    void release_buffer(buffer& target) {
+        if (target.owner == nullptr && target.mapping != nullptr) {
+            platform::unmap_shared(target.mapping, target.mapping_size);
+
+            if (target.fd >= 0)
+                platform::close_fd(target.fd);
+        }
+
+        target = buffer{};
+    }
+
+    void reset_dmabuf_params(dmabuf_params& target) {
+        if (target.fd >= 0)
+            platform::close_fd(target.fd);
+
+        target    = dmabuf_params{};
+        target.fd = -1;
+    }
+
+    u32 take_pending_fd(client& peer) {
+        if (peer.pending_fd_count == 0)
+            return static_cast<u32>(-1);
+
+        const int fd = peer.pending_fds[0];
+
+        for (u32 index = 1; index < peer.pending_fd_count; ++index) {
+            peer.pending_fds[index - 1] = peer.pending_fds[index];
+        }
+
+        --peer.pending_fd_count;
+
+        return static_cast<u32>(fd);
+    }
+
+    void handle_dmabuf(client& peer, u32 opcode, wl::reader& arguments, object& entry) {
+        if (opcode == 0) {
+            destroy_object(peer, entry.id);
+
+            return;
+        }
+
+        if (opcode != 1)
+            return;
+
+        const u32 id = arguments.get_u32();
+
+        for (dmabuf_params& slot : peer.dmabufs) {
+            if (slot.id != 0)
+                continue;
+
+            slot    = dmabuf_params{};
+            slot.id = id;
+            slot.fd = -1;
+
+            if (create_object(peer, id, object_dmabuf_params, &slot) != nullptr)
+                return;
+
+            slot.id = 0;
+            slot.fd = -1;
+
+            return;
+        }
+    }
+
+    void handle_dmabuf_params(client& peer, u32 opcode, wl::reader& arguments,
+                              object& entry) {
+        dmabuf_params& target = *static_cast<dmabuf_params*>(entry.data);
+
+        if (opcode == 0) {
+            destroy_object(peer, entry.id);
+            reset_dmabuf_params(target);
+
+            return;
+        }
+
+        if (opcode == 1) {
+            const u32 plane_index = arguments.get_u32();
+            const u32 offset      = arguments.get_u32();
+            const u32 stride      = arguments.get_u32();
+            const u32 modifier_hi = arguments.get_u32();
+            const u32 modifier_lo = arguments.get_u32();
+
+            if (peer.pending_fd_count == 0)
+                return;
+
+            const u32 fd = take_pending_fd(peer);
+
+            if (target.fd >= 0)
+                platform::close_fd(target.fd);
+
+            target.fd = -1;
+
+            if (plane_index != 0) {
+                platform::close_fd(static_cast<int>(fd));
+
+                return;
+            }
+
+            target.fd       = static_cast<int>(fd);
+            target.offset   = offset;
+            target.stride   = stride;
+            target.modifier = (static_cast<u64>(modifier_hi) << 32) | modifier_lo;
+
+            return;
+        }
+
+        if (opcode != 3)
+            return;
+
+        const u32 buffer_id = arguments.get_u32();
+        const i32 width     = arguments.get_i32();
+        const i32 height    = arguments.get_i32();
+        const u32 format    = arguments.get_u32();
+
+        arguments.get_u32(); // flags
+
+        const u32 minimum_stride = static_cast<u32>(width) * 4;
+        u32       stride         = target.stride;
+
+        if (stride == 0)
+            stride = minimum_stride;
+
+        if (target.fd < 0 || width <= 0 || height <= 0 || target.modifier != 0 ||
+            stride < minimum_stride ||
+            (format != drm_format_xrgb8888 && format != drm_format_argb8888)) {
+            report("compositor: dmabuf import rejected\n");
+            reset_dmabuf_params(target);
+
+            return;
+        }
+
+        const u64 mapping_size =
+            static_cast<u64>(target.offset) + static_cast<u64>(stride) * height;
+
+        if (mapping_size == 0 || mapping_size > 0xffffffffull) {
+            reset_dmabuf_params(target);
+
+            return;
+        }
+
+        void* mapping = platform::map_shared(target.fd, static_cast<u32>(mapping_size));
+        if (mapping == nullptr) {
+            report("compositor: dmabuf mmap failed\n");
+            reset_dmabuf_params(target);
+
+            return;
+        }
+
+        for (buffer& slot : peer.buffers) {
+            if (slot.owner != nullptr || slot.mapping != nullptr)
+                continue;
+
+            slot.id           = buffer_id;
+            slot.owner        = nullptr;
+            slot.offset       = target.offset;
+            slot.width        = static_cast<u32>(width);
+            slot.height       = static_cast<u32>(height);
+            slot.stride       = stride;
+            slot.format       = format;
+            slot.mapping      = mapping;
+            slot.fd           = target.fd;
+            slot.mapping_size = static_cast<u32>(mapping_size);
+
+            if (create_object(peer, buffer_id, object_buffer, &slot) != nullptr) {
+                target.fd = -1;
+
+                report("compositor: dmabuf imported %dx%d\n", width, height);
+
+                return;
+            }
+
+            slot = buffer{};
+
+            platform::unmap_shared(mapping, static_cast<u32>(mapping_size));
+            reset_dmabuf_params(target);
+
+            return;
+        }
+
+        platform::unmap_shared(mapping, static_cast<u32>(mapping_size));
+        reset_dmabuf_params(target);
     }
 
     void handle_surface(client& peer, u32 opcode, wl::reader& arguments, object& entry) {
@@ -1352,7 +1590,6 @@ namespace {
 
                     message.begin(id, 0);
                     message.put_u32(1); // XKB_V1
-                    message.put_u32(0);
                     message.put_u32(map.length);
                     send_event_with_fd(peer, message, keymap_fd);
 
@@ -1762,10 +1999,15 @@ namespace {
                 auto* target = static_cast<buffer*>(entry->data);
 
                 destroy_object(peer, header.object);
-
-                *target = buffer{};
+                release_buffer(*target);
             }
 
+            break;
+        case object_dmabuf:
+            handle_dmabuf(peer, header.opcode, arguments, *entry);
+            break;
+        case object_dmabuf_params:
+            handle_dmabuf_params(peer, header.opcode, arguments, *entry);
             break;
         case object_seat:
             handle_seat(peer, header.opcode, arguments, *entry);
@@ -1819,6 +2061,15 @@ namespace {
                 state.cursor = nullptr;
 
             damage_surface(item);
+        }
+
+        for (buffer& entry : peer.buffers) {
+            release_buffer(entry);
+        }
+
+        for (dmabuf_params& entry : peer.dmabufs) {
+            if (entry.id != 0)
+                reset_dmabuf_params(entry);
         }
 
         for (pool& entry : peer.pools) {
