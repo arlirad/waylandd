@@ -66,3 +66,16 @@ When the kernel carries the combined `ps2` module, the harness also injects
 mouse motion and a button through QMP and the client requires the pointer
 events.  With the older keyboard-only module it stays on the key path, and
 without either it falls back to the compositor's injection hooks.
+
+With the Vulkan userspace packages in the sysroot (`libdrm`, `vulkan-headers`,
+`vulkan-loader`, `mesa`) and a built linuxdrm module, the optional Vulkan
+presentation smoke renders a triangle through Mesa's Venus ICD into a
+host-visible buffer, copies it into the client's `wl_shm` pool and presents it
+through the compositor:
+
+```sh
+WAYLAND_VULKAN=1 ASTIA_LINUXDRM_KM=/path/to/linuxdrm.km \
+ASTIA_SYSROOT=... ASTIA_CRT0=... \
+ASTIA_KERNEL=... ASTIA_INITRD=... \
+tests/run.sh
+```

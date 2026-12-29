@@ -6,6 +6,9 @@
 // <sys/socket.h> pulls the Astia syscall ABI, whose PROT_*/MS_* enumerators
 // collide with the macros in <sys/mman.h>; keep socket before mman.
 #include "core/wire.hpp"
+#ifdef WAYLAND_VULKAN
+#include "vulkan_frame.h"
+#endif
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/mman.h>
@@ -388,6 +391,16 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+#ifdef WAYLAND_VULKAN
+    if (wayland_vulkan_render(pixels, rectangle_width, rectangle_height,
+                              rectangle_stride) != 0) {
+        printf("client: vulkan render failed\n");
+
+        return 1;
+    }
+
+    printf("VULKAN_FRAME_OK\n");
+#else
     for (u32 row = 0; row < rectangle_height; ++row) {
         u32* line = reinterpret_cast<u32*>(pixels + row * rectangle_stride);
 
@@ -395,6 +408,7 @@ int main(int argc, char** argv) {
             line[column] = 0x00ff0000;
         }
     }
+#endif
 
     for (u32 row = 0; row < cursor_height; ++row) {
         u32* line =
@@ -769,5 +783,9 @@ int main(int argc, char** argv) {
     close(client.fd);
     shm_unlink("/waylandd-client");
 
+#ifdef WAYLAND_VULKAN
+    _exit(0);
+#else
     return 0;
+#endif
 }

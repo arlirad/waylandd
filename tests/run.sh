@@ -19,6 +19,10 @@ grub_mkrescue=${GRUB_MKRESCUE:-grub-mkrescue}
 target=x86_64-unknown-elf
 resource=$($clang --target=$target -print-resource-dir)
 builtins=$resource/lib/linux/libclang_rt.builtins-x86_64.a
+vulkan=${WAYLAND_VULKAN:-0}
+linuxdrm_km=${ASTIA_LINUXDRM_KM:-}
+qemu_display=${WAYLAND_QEMU_DISPLAY:-none}
+qemu_vga=${WAYLAND_QEMU_VGA:--vga virtio}
 
 # With a PS/2 module available, drive real input through /dev/input0 instead
 # of the compositor's injection hooks.  The combined ps2 module (keyboard and
@@ -36,6 +40,13 @@ else
         real_input=1
     fi
 fi
+if [ "$vulkan" -eq 1 ]; then
+    real_input=0
+    mouse_input=0
+    qemu_display=${WAYLAND_QEMU_DISPLAY:-egl-headless}
+    qemu_vga=${WAYLAND_QEMU_VGA:--device virtio-vga-gl,blob=on,venus=on,hostmem=64M}
+fi
+
 qmp=${WAYLAND_QMP:-/tmp/waylandd-qmp-$$.sock}
 rm -f "$qmp"
 
@@ -45,6 +56,22 @@ for required in "$kernel" "$base" "$sysroot/lib/libastia_libc.a" "$crt0" "$built
         exit 1
     }
 done
+
+if [ "$vulkan" -eq 1 ]; then
+    for required in \
+        "$sysroot/lib/libvulkan.so" \
+        "$sysroot/lib/libvulkan.so.1" \
+        "$sysroot/lib/libvulkan_virtio.so" \
+        "$sysroot/lib/libdrm.so.2" \
+        "$sysroot/etc/vulkan/icd.d/virtio_icd.x86_64.json" \
+        "$sysroot/lib/include/vulkan/vulkan.h" \
+        "$linuxdrm_km"; do
+        test -f "$required" || {
+            echo "wayland Vulkan smoke input missing: $required" >&2
+            exit 1
+        }
+    done
+fi
 
 command -v "$grub_mkrescue" >/dev/null || {
     echo "wayland smoke: $grub_mkrescue missing" >&2
@@ -61,11 +88,15 @@ ASTIA_SYSROOT="$sysroot" ASTIA_CRT0="$crt0" WAYLAND_BUILD="$build/output" \
 common="--target=$target -ffreestanding -fno-builtin -fno-pic -fno-pie \
     -fno-stack-protector -fno-asynchronous-unwind-tables -mno-red-zone"
 runner_flags=
-if [ "$real_input" -eq 0 ]; then
-    runner_flags=-DWAYLAND_INJECT_KEY=1
-fi
-if [ "$mouse_input" -eq 1 ]; then
-    runner_flags="$runner_flags -DWAYLAND_EXPECT_POINTER=1"
+if [ "$vulkan" -eq 1 ]; then
+    runner_flags="-DWAYLAND_VULKAN_CLIENT=1"
+else
+    if [ "$real_input" -eq 0 ]; then
+        runner_flags=-DWAYLAND_INJECT_KEY=1
+    fi
+    if [ "$mouse_input" -eq 1 ]; then
+        runner_flags="$runner_flags -DWAYLAND_EXPECT_POINTER=1"
+    fi
 fi
 # shellcheck disable=SC2086
 $clang $common $runner_flags -nostdinc -isystem "$resource/include" \
@@ -82,6 +113,18 @@ if [ "$real_input" -eq 1 ]; then
 fi
 cp "$build/output/bin/"* "$build/root/bin/"
 cp "$build/runner" "$build/root/sbin/init"
+if [ "$vulkan" -eq 1 ]; then
+    cp "$linuxdrm_km" "$build/root/mod/linuxdrm.km"
+    mkdir -p "$build/root/etc/vulkan/icd.d"
+    cp "$sysroot/lib/libc.so" "$build/root/lib/libc.so"
+    cp "$sysroot/lib/libpthread.so" "$build/root/lib/libpthread.so"
+    cp "$sysroot/lib/libm.so" "$build/root/lib/libm.so"
+    cp "$sysroot/lib/libdrm.so.2" "$build/root/lib/libdrm.so.2"
+    cp "$sysroot/lib/libvulkan.so.1" "$build/root/lib/libvulkan.so.1"
+    cp "$sysroot/lib/libvulkan_virtio.so" "$build/root/lib/libvulkan_virtio.so"
+    cp "$sysroot/etc/vulkan/icd.d/virtio_icd.x86_64.json" \
+        "$build/root/etc/vulkan/icd.d/virtio_icd.x86_64.json"
+fi
 (cd "$build/root" && find . -print |
     "$cpio" -o --format=newc --quiet) >"$build/initrd.cpio"
 
@@ -116,8 +159,8 @@ set +e
 # GRUB picks is 24-bit, which the gfx ABI cannot scan out.
 timeout "${WAYLAND_QEMU_TIMEOUT:-285}" "$qemu" -cdrom "$build/wayland.iso" \
     -serial "file:$log" \
-    -display none \
-    -vga virtio \
+    -display "$qemu_display" \
+    $qemu_vga \
     -monitor none \
     -qmp "unix:$qmp,server=on,wait=off" \
     -device isa-debug-exit \
@@ -163,5 +206,10 @@ for pattern in "WAYLAND_OK"; do
         exit 1
     fi
 done
+
+if [ "$vulkan" -eq 1 ] && ! grep -qF "VULKAN_FRAME_OK" "$log"; then
+    echo "wayland smoke: missing Vulkan frame presentation" >&2
+    exit 1
+fi
 
 echo "wayland smoke: PASS"
