@@ -20,6 +20,7 @@ target=x86_64-unknown-elf
 resource=$($clang --target=$target -print-resource-dir)
 builtins=$resource/lib/linux/libclang_rt.builtins-x86_64.a
 vulkan=${WAYLAND_VULKAN:-0}
+wsi=${WAYLAND_WSI:-0}
 linuxdrm_km=${ASTIA_LINUXDRM_KM:-}
 qemu_display=${WAYLAND_QEMU_DISPLAY:-none}
 qemu_vga=${WAYLAND_QEMU_VGA:--vga virtio}
@@ -40,7 +41,7 @@ else
         real_input=1
     fi
 fi
-if [ "$vulkan" -eq 1 ]; then
+if [ "$vulkan" -eq 1 ] || [ "$wsi" -eq 1 ]; then
     real_input=0
     mouse_input=0
     qemu_display=${WAYLAND_QEMU_DISPLAY:-egl-headless}
@@ -57,12 +58,16 @@ for required in "$kernel" "$base" "$sysroot/lib/libastia_libc.a" "$crt0" "$built
     }
 done
 
-if [ "$vulkan" -eq 1 ]; then
+if [ "$vulkan" -eq 1 ] || [ "$wsi" -eq 1 ]; then
     for required in \
         "$sysroot/lib/libvulkan.so" \
         "$sysroot/lib/libvulkan.so.1" \
         "$sysroot/lib/libvulkan_virtio.so" \
         "$sysroot/lib/libdrm.so.2" \
+        "$sysroot/lib/libwayland-client.so" \
+        "$sysroot/lib/libwayland-client.so.0" \
+        "$sysroot/lib/include/wayland-client.h" \
+        "$sysroot/lib/include/wayland-client-protocol.h" \
         "$sysroot/etc/vulkan/icd.d/virtio_icd.x86_64.json" \
         "$sysroot/lib/include/vulkan/vulkan.h" \
         "$linuxdrm_km"; do
@@ -88,7 +93,9 @@ ASTIA_SYSROOT="$sysroot" ASTIA_CRT0="$crt0" WAYLAND_BUILD="$build/output" \
 common="--target=$target -ffreestanding -fno-builtin -fno-pic -fno-pie \
     -fno-stack-protector -fno-asynchronous-unwind-tables -mno-red-zone"
 runner_flags=
-if [ "$vulkan" -eq 1 ]; then
+if [ "$wsi" -eq 1 ]; then
+    runner_flags="-DWAYLAND_WSI_CLIENT=1"
+elif [ "$vulkan" -eq 1 ]; then
     runner_flags="-DWAYLAND_VULKAN_CLIENT=1"
 else
     if [ "$real_input" -eq 0 ]; then
@@ -113,7 +120,7 @@ if [ "$real_input" -eq 1 ]; then
 fi
 cp "$build/output/bin/"* "$build/root/bin/"
 cp "$build/runner" "$build/root/sbin/init"
-if [ "$vulkan" -eq 1 ]; then
+if [ "$vulkan" -eq 1 ] || [ "$wsi" -eq 1 ]; then
     cp "$linuxdrm_km" "$build/root/mod/linuxdrm.km"
     mkdir -p "$build/root/etc/vulkan/icd.d"
     cp "$sysroot/lib/libc.so" "$build/root/lib/libc.so"
@@ -122,6 +129,7 @@ if [ "$vulkan" -eq 1 ]; then
     cp "$sysroot/lib/libdrm.so.2" "$build/root/lib/libdrm.so.2"
     cp "$sysroot/lib/libvulkan.so.1" "$build/root/lib/libvulkan.so.1"
     cp "$sysroot/lib/libvulkan_virtio.so" "$build/root/lib/libvulkan_virtio.so"
+    cp "$sysroot/lib/libwayland-client.so.0" "$build/root/lib/libwayland-client.so.0"
     cp "$sysroot/etc/vulkan/icd.d/virtio_icd.x86_64.json" \
         "$build/root/etc/vulkan/icd.d/virtio_icd.x86_64.json"
 fi
@@ -210,6 +218,17 @@ done
 if [ "$vulkan" -eq 1 ] && ! grep -qF "VULKAN_FRAME_OK" "$log"; then
     echo "wayland smoke: missing Vulkan frame presentation" >&2
     exit 1
+fi
+
+if [ "$wsi" -eq 1 ]; then
+    if ! grep -qF "VK_WSI_OK" "$log"; then
+        echo "wayland smoke: missing Vulkan WSI presentation" >&2
+        exit 1
+    fi
+    if ! grep -qF "compositor: dmabuf imported" "$log"; then
+        echo "wayland smoke: compositor did not import the dmabuf" >&2
+        exit 1
+    fi
 fi
 
 echo "wayland smoke: PASS"

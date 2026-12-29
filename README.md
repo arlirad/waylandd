@@ -12,6 +12,7 @@ The server core implements:
 - `wl_compositor` (`create_surface`, `create_region`)
 - `wl_surface` (`attach`, `damage`, `frame`, `commit`, `destroy`)
 - `wl_shm` (`create_pool`), `wl_shm_pool` (`create_buffer`, `destroy`)
+- `zwp_linux_dmabuf_v1` (v3, linear XRGB8888/ARGB8888 dmabuf import)
 - `wl_buffer` (`destroy`, `release`)
 - `wl_seat` (keyboard capability), `wl_keyboard` (keymap, enter, key)
 - `xdg_wm_base`, `xdg_surface` (configure/ack), `xdg_toplevel` (configure, map)
@@ -25,8 +26,7 @@ Keyboard input comes from Astia's `/dev/input0` when it exists; the
 `--inject-key` smoke hook keeps the QEMU test deterministic.
 
 Not implemented yet: pointer/touch input, popups, subsurfaces, buffer
-transforms and scaling, dmabuf import/export, alpha blending, and multiple
-outputs.
+transforms and scaling, dmabuf export, alpha blending, and multiple outputs.
 
 ## Layout
 
@@ -68,10 +68,10 @@ events.  With the older keyboard-only module it stays on the key path, and
 without either it falls back to the compositor's injection hooks.
 
 With the Vulkan userspace packages in the sysroot (`libdrm`, `vulkan-headers`,
-`vulkan-loader`, `mesa`) and a built linuxdrm module, the optional Vulkan
-presentation smoke renders a triangle through Mesa's Venus ICD into a
-host-visible buffer, copies it into the client's `wl_shm` pool and presents it
-through the compositor:
+`vulkan-loader`, `mesa`, `wayland`, `wayland-protocols`) and a built linuxdrm
+module, the optional SHM presentation smoke renders a triangle through Mesa's
+Venus ICD into a host-visible buffer, copies it into the client's `wl_shm` pool
+and presents it through the compositor:
 
 ```sh
 WAYLAND_VULKAN=1 ASTIA_LINUXDRM_KM=/path/to/linuxdrm.km \
@@ -79,3 +79,8 @@ ASTIA_SYSROOT=... ASTIA_CRT0=... \
 ASTIA_KERNEL=... ASTIA_INITRD=... \
 tests/run.sh
 ```
+
+Set `WAYLAND_WSI=1` instead to exercise a real `VK_KHR_wayland_surface`
+swapchain: the client creates a `wl_surface` through `libwayland-client`, lets
+Mesa create a dmabuf-backed swapchain, and presents a cleared frame that the
+compositor imports through `zwp_linux_dmabuf_v1`.

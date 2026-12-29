@@ -440,7 +440,6 @@ int main(int argc, char** argv) {
 
         message.begin(shm_id, 0);
         message.put_u32(pool_id);
-        message.put_u32(0);
         message.put_u32(pool_bytes);
         (void) send_message(client.fd, message, shm_fd);
     }

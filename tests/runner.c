@@ -94,7 +94,10 @@ int main() {
 
     const int client = fork();
     if (client == 0) {
-#if defined(WAYLAND_VULKAN_CLIENT)
+#if defined(WAYLAND_WSI_CLIENT)
+        const char* executable = "/bin/wayland-wsi-client";
+        char* arguments[] = {(char*) "wayland-wsi-client", (char*) socket_path, NULL};
+#elif defined(WAYLAND_VULKAN_CLIENT)
         const char* executable = "/bin/wayland-vulkan-client";
         char* arguments[] = {(char*) "wayland-vulkan-client", (char*) socket_path, NULL};
 #elif defined(WAYLAND_EXPECT_POINTER)
