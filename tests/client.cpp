@@ -22,6 +22,7 @@
 // clang-format on
 
 namespace {
+    using wl::i32;
     using wl::u32;
     using wl::u8;
     using wl::usz;
@@ -100,6 +101,10 @@ namespace {
         bool sub_frame;
         u32  configure_serial;
         u32  popup_serial;
+        i32  popup_x;
+        i32  popup_y;
+        u32  popup_width;
+        u32  popup_height;
     };
 
     bool write_all(int fd, const void* data, usz size) {
@@ -241,6 +246,12 @@ namespace {
             else if (header.object == popup_xdg_id && header.opcode == 0) {
                 client.popup_serial     = arguments.get_u32();
                 client.popup_configured = true;
+            }
+            else if (header.object == popup_id && header.opcode == 0) {
+                client.popup_x      = arguments.get_i32();
+                client.popup_y      = arguments.get_i32();
+                client.popup_width  = arguments.get_u32();
+                client.popup_height = arguments.get_u32();
             }
             else if (header.object == buffer_id && header.opcode == 0) {
                 client.released = true;
@@ -629,18 +640,45 @@ int main(int argc, char** argv) {
     {
         wl::writer message;
 
-        message.begin(positioner_id, 0);
-        message.put_u32(popup_width);
-        message.put_u32(popup_height);
+        message.begin(positioner_id, 1);
+        message.put_i32(popup_width);
+        message.put_i32(popup_height);
         (void) send_message(client.fd, message);
     }
 
     {
         wl::writer message;
 
-        message.begin(positioner_id, 5);
-        message.put_i32(4);
-        message.put_i32(4);
+        message.begin(positioner_id, 2);
+        message.put_i32(8);
+        message.put_i32(10);
+        message.put_i32(20);
+        message.put_i32(16);
+        (void) send_message(client.fd, message);
+    }
+
+    {
+        wl::writer message;
+
+        message.begin(positioner_id, 3);
+        message.put_u32(8);
+        (void) send_message(client.fd, message);
+    }
+
+    {
+        wl::writer message;
+
+        message.begin(positioner_id, 4);
+        message.put_u32(8);
+        (void) send_message(client.fd, message);
+    }
+
+    {
+        wl::writer message;
+
+        message.begin(positioner_id, 6);
+        message.put_i32(2);
+        message.put_i32(3);
         (void) send_message(client.fd, message);
     }
 
@@ -671,12 +709,27 @@ int main(int argc, char** argv) {
         (void) send_message(client.fd, message);
     }
 
+    {
+        wl::writer message;
+
+        message.begin(popup_surface_id, 6);
+        (void) send_message(client.fd, message);
+    }
+
     while (!client.popup_configured) {
         if (!receive(client)) {
             printf("client: popup configure timeout\n");
 
             return 1;
         }
+    }
+
+    if (client.popup_x != 30 || client.popup_y != 29 ||
+        client.popup_width != popup_width || client.popup_height != popup_height) {
+        printf("client: popup geometry %d,%d %ux%u\n", client.popup_x, client.popup_y,
+               client.popup_width, client.popup_height);
+
+        return 1;
     }
 
     {
@@ -716,6 +769,14 @@ int main(int argc, char** argv) {
     {
         wl::writer message;
 
+        message.begin(compositor_id, 0);
+        message.put_u32(sub_surface_id);
+        (void) send_message(client.fd, message);
+    }
+
+    {
+        wl::writer message;
+
         message.begin(subcompositor_id, 0);
         message.put_u32(subsurface_id);
         message.put_u32(sub_surface_id);
@@ -726,15 +787,7 @@ int main(int argc, char** argv) {
     {
         wl::writer message;
 
-        message.begin(compositor_id, 0);
-        message.put_u32(sub_surface_id);
-        (void) send_message(client.fd, message);
-    }
-
-    {
-        wl::writer message;
-
-        message.begin(subsurface_id, 0);
+        message.begin(subsurface_id, 1);
         message.put_i32(4);
         message.put_i32(4);
         (void) send_message(client.fd, message);
@@ -765,6 +818,15 @@ int main(int argc, char** argv) {
         (void) send_message(client.fd, message);
     }
 
+    // The sub-surface starts synchronized, so its commit is applied when the
+    // parent surface commits.
+    {
+        wl::writer message;
+
+        message.begin(surface_id, 6);
+        (void) send_message(client.fd, message);
+    }
+
     while (!client.done || !client.popup_frame || !client.sub_frame ||
            (expect_key && !client.key_seen) ||
            (expect_pointer && !(client.pointer_button && client.motion_count >= 4))) {
@@ -775,6 +837,8 @@ int main(int argc, char** argv) {
         }
     }
 
+    printf("POPUP_OK\n");
+    printf("SUBSURFACE_OK\n");
     printf("CLIENT_OK\n");
 
     munmap(pixels, pool_bytes);
