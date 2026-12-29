@@ -21,6 +21,9 @@ mkdir -p "$build"
     "$root/tests/client.cpp" -o "$build/client"
 "$cxx" -std=c++20 -I"$root/src" -O1 -g \
     "$root/tests/keymap_test.cpp" "$root/src/core/keymap.cpp" -o "$build/keymap-test"
+"$cxx" -std=c++20 -I"$root/src" -O1 -g \
+    "$root/tests/render_test.cpp" -o "$build/render-test"
+"$build/render-test" >"$build/render.log"
 "$build/keymap-test" >"$build/keymap.xkb"
 if command -v xkbcli >/dev/null 2>&1; then
     xkbcli compile-keymap --keymap "$build/keymap.xkb" >/dev/null
@@ -46,5 +49,6 @@ wait "$pid"
 
 grep -q "CLIENT_OK" "$build/client.log"
 grep -q "compositor: presented" "$build/compositor.log"
+grep -q "render_test: PASS" "$build/render.log"
 
 echo "waylandd host smoke: PASS"

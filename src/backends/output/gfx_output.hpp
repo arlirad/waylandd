@@ -26,6 +26,12 @@ namespace backend {
 
         void complete() override;
         bool present(const platform::frame_view& frame) override;
+
+        bool supports_dmabuf() const override {
+            return true;
+        }
+
+        bool present_dmabuf(const platform::dmabuf_view& view) override;
         void stop() override;
 
         private:

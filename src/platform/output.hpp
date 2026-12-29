@@ -23,6 +23,16 @@ namespace platform {
         uint32_t       format;
     };
 
+    /// One client dmabuf that matches the display mode for direct scanout.
+    struct dmabuf_view {
+        int      fd;
+        uint32_t offset;
+        uint32_t width;
+        uint32_t height;
+        uint32_t stride;
+        uint32_t format; // DRM fourcc
+    };
+
     class output {
         public:
         virtual ~output() = default;
@@ -48,6 +58,19 @@ namespace platform {
 
         /// Show one frame.  May queue it and complete asynchronously.
         virtual bool present(const frame_view& frame) = 0;
+
+        /// True when the output can scan a dmabuf directly.
+        virtual bool supports_dmabuf() const {
+            return false;
+        }
+
+        /// Present one dmabuf without a CPU copy.  Returns false when the
+        /// output or device cannot scan it; the caller then composites.
+        virtual bool present_dmabuf(const dmabuf_view& view) {
+            (void) view;
+
+            return false;
+        }
 
         /// Release the device.
         virtual void stop() = 0;

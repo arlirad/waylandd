@@ -21,6 +21,7 @@ resource=$($clang --target=$target -print-resource-dir)
 builtins=$resource/lib/linux/libclang_rt.builtins-x86_64.a
 vulkan=${WAYLAND_VULKAN:-0}
 wsi=${WAYLAND_WSI:-0}
+direct=${WAYLAND_DIRECT:-0}
 linuxdrm_km=${ASTIA_LINUXDRM_KM:-}
 qemu_display=${WAYLAND_QEMU_DISPLAY:-none}
 qemu_vga=${WAYLAND_QEMU_VGA:--vga virtio}
@@ -41,11 +42,11 @@ else
         real_input=1
     fi
 fi
-if [ "$vulkan" -eq 1 ]; then
+if [ "$vulkan" -eq 1 ] || [ "$direct" -eq 1 ]; then
     real_input=0
     mouse_input=0
 fi
-if [ "$vulkan" -eq 1 ] || [ "$wsi" -eq 1 ]; then
+if [ "$vulkan" -eq 1 ] || [ "$wsi" -eq 1 ] || [ "$direct" -eq 1 ]; then
     qemu_display=${WAYLAND_QEMU_DISPLAY:-egl-headless}
     qemu_vga=${WAYLAND_QEMU_VGA:--device virtio-vga-gl,blob=on,venus=on,hostmem=64M}
 fi
@@ -60,7 +61,7 @@ for required in "$kernel" "$base" "$sysroot/lib/libastia_libc.a" "$crt0" "$built
     }
 done
 
-if [ "$vulkan" -eq 1 ] || [ "$wsi" -eq 1 ]; then
+if [ "$vulkan" -eq 1 ] || [ "$wsi" -eq 1 ] || [ "$direct" -eq 1 ]; then
     for required in \
         "$sysroot/lib/libvulkan.so" \
         "$sysroot/lib/libvulkan.so.1" \
@@ -80,7 +81,7 @@ if [ "$vulkan" -eq 1 ] || [ "$wsi" -eq 1 ]; then
     done
 fi
 
-if [ "$wsi" -eq 1 ]; then
+if [ "$wsi" -eq 1 ] || [ "$direct" -eq 1 ]; then
     for required in \
         "$sysroot/lib/include/wayland-protocols/xdg-shell-client-protocol.h" \
         "$sysroot/share/wayland-protocols/generated/xdg-shell-protocol.c"; do
@@ -111,6 +112,8 @@ if [ "$wsi" -eq 1 ]; then
     if [ "$mouse_input" -eq 1 ]; then
         runner_flags="$runner_flags -DWAYLAND_WSI_RESIZE=1"
     fi
+elif [ "$direct" -eq 1 ]; then
+    runner_flags="-DWAYLAND_WSI_CLIENT=1 -DWAYLAND_WSI_DIRECT=1"
 elif [ "$vulkan" -eq 1 ]; then
     runner_flags="-DWAYLAND_VULKAN_CLIENT=1"
 else
@@ -136,7 +139,7 @@ if [ "$real_input" -eq 1 ]; then
 fi
 cp "$build/output/bin/"* "$build/root/bin/"
 cp "$build/runner" "$build/root/sbin/init"
-if [ "$vulkan" -eq 1 ] || [ "$wsi" -eq 1 ]; then
+if [ "$vulkan" -eq 1 ] || [ "$wsi" -eq 1 ] || [ "$direct" -eq 1 ]; then
     cp "$linuxdrm_km" "$build/root/mod/linuxdrm.km"
     mkdir -p "$build/root/etc/vulkan/icd.d"
     cp "$sysroot/lib/libc.so" "$build/root/lib/libc.so"
@@ -256,6 +259,18 @@ if [ "$wsi" -eq 1 ]; then
             fi
         done
     fi
+fi
+
+if [ "$direct" -eq 1 ]; then
+    for pattern in "VK_WSI_OK" "compositor: dmabuf imported" \
+        "compositor: direct scanout 640x480" "wsi: triangle verified 640x480" \
+        "wsi: present mode FIFO" "wsi: present mode MAILBOX" \
+        "wsi: present mode IMMEDIATE" "wsi: frame callback ok"; do
+        if ! grep -qF "$pattern" "$log"; then
+            echo "wayland smoke: missing direct output: $pattern" >&2
+            exit 1
+        fi
+    done
 fi
 
 echo "wayland smoke: PASS"
