@@ -9,7 +9,7 @@ The server core implements:
 - `wl_display` (`sync`, `get_registry`)
 - `wl_registry` (`bind`)
 - `wl_callback`
-- `wl_compositor` (`create_surface`, `create_region`)
+- `wl_compositor` (v4: `create_surface`, `create_region`)
 - `wl_surface` (`attach`, `damage`, `damage_buffer`, `frame`, `commit`,
   `set_buffer_transform`, `set_buffer_scale`, `destroy`)
 - `wl_output` (geometry, current mode)
@@ -20,7 +20,9 @@ The server core implements:
 - `wl_seat` (keyboard and pointer capabilities), `wl_keyboard` (keymap, enter,
   key), `wl_pointer` (enter, leave, motion, button, axis)
 - `xdg_wm_base`, `xdg_surface` (configure/ack), `xdg_toplevel` (configure with
-  resize dimensions, move, resize, map)
+  resize dimensions, maximized/fullscreen states, move, resize, map)
+- `wp_fifo_manager_v1` (`wp_fifo_v1`) and `wp_commit_timing_manager_v1`
+  (`wp_commit_timer_v1`) for explicit FIFO pacing without frame callbacks
 
 Surfaces are presented through `/dev/gfx`.  A single fullscreen opaque XRGB
 dmabuf is imported by the kernel and flipped directly (`compositor: direct
@@ -95,8 +97,10 @@ creates a `wl_surface`, `xdg_surface` and `xdg_toplevel` through
 Mesa create dmabuf-backed swapchains, and renders a triangle through the Venus
 ICD on the swapchain images.  The client cycles FIFO, MAILBOX and IMMEDIATE
 present modes (recreating the swapchain for each), verifies the rendered
-triangle with a swapchain readback, waits for a frame callback, and with the
-PS/2 mouse test input drives an interactive resize that arrives as an
+triangle with a swapchain readback, waits for a frame callback, cycles
+`xdg_toplevel` maximize, unmaximize, fullscreen and unfullscreen states
+(verifying the configure extents and restored size), and with the PS/2 mouse
+test input drives an interactive resize that arrives as an
 `xdg_toplevel.configure`, recreates the swapchain and renders the resized
 frame.  The compositor imports the dmabufs through `zwp_linux_dmabuf_v1`.
 

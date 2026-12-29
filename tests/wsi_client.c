@@ -72,9 +72,14 @@ struct app {
     int      configured_count;
     int      configured_width;
     int      configured_height;
+    int      configured_maximized;
+    int      configured_fullscreen;
     int      pending_width;
     int      pending_height;
+    int      pending_maximized;
+    int      pending_fullscreen;
     int      fullscreen;
+    int      states_test;
     int      resize_test;
     int      resizing;
     int      resize_requested;
@@ -211,8 +216,10 @@ static void xdg_surface_configure(void* data, struct xdg_surface* xdg_surface,
 
     app->configured_count++;
 
-    app->configured_width  = app->pending_width;
-    app->configured_height = app->pending_height;
+    app->configured_width      = app->pending_width;
+    app->configured_height     = app->pending_height;
+    app->configured_maximized  = app->pending_maximized;
+    app->configured_fullscreen = app->pending_fullscreen;
 }
 
 static const struct xdg_surface_listener xdg_surface_listener = {
@@ -223,12 +230,26 @@ static void xdg_toplevel_configure(void* data, struct xdg_toplevel* xdg_toplevel
                                    int32_t width, int32_t height,
                                    struct wl_array* states) {
     (void) xdg_toplevel;
-    (void) states;
 
     struct app* app = data;
 
-    app->pending_width  = width;
-    app->pending_height = height;
+    app->pending_width      = width;
+    app->pending_height     = height;
+    app->pending_maximized  = 0;
+    app->pending_fullscreen = 0;
+
+    if (states == NULL)
+        return;
+
+    const uint32_t* values = states->data;
+    const uint32_t  count  = states->size / sizeof(uint32_t);
+
+    for (uint32_t i = 0; i < count; ++i) {
+        if (values[i] == XDG_TOPLEVEL_STATE_MAXIMIZED)
+            app->pending_maximized = 1;
+        else if (values[i] == XDG_TOPLEVEL_STATE_FULLSCREEN)
+            app->pending_fullscreen = 1;
+    }
 }
 
 static void xdg_toplevel_close(void* data, struct xdg_toplevel* xdg_toplevel) {
@@ -1128,6 +1149,8 @@ static int render_frame(struct app* app, int verify) {
     if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR)
         return fail("vkQueuePresentKHR", result);
 
+    wl_display_flush(app->display);
+
     app->frame_slot = (slot + 1) % MAX_FRAMES;
 
     return 0;
@@ -1159,6 +1182,23 @@ static int resize_ready(const struct app* app) {
            app->configured_height > 0 &&
            ((uint32_t) app->configured_width != app->extent.width ||
             (uint32_t) app->configured_height != app->extent.height);
+}
+
+static int wait_for_configure_state(struct app* app, uint32_t before, int maximized,
+                                    int fullscreen, uint32_t width, uint32_t height) {
+    for (int attempt = 0; attempt < 500; ++attempt) {
+        if (app->configured_count > before && app->configured_maximized == maximized &&
+            app->configured_fullscreen == fullscreen &&
+            (uint32_t) app->configured_width == width &&
+            (uint32_t) app->configured_height == height)
+            return 1;
+
+        const int result = wait_event(app->display, 10);
+        if (result < 0)
+            return -1;
+    }
+
+    return 0;
 }
 
 static int run_present_modes(struct app* app, const VkPresentModeKHR* modes,
@@ -1325,6 +1365,101 @@ static void destroy_vulkan(struct app* app) {
     }
 }
 
+static int run_state_tests(struct app* app) {
+    const uint32_t restore_width  = app->extent.width;
+    const uint32_t restore_height = app->extent.height;
+    const uint32_t output_width =
+        app->output_width > 0 ? (uint32_t) app->output_width : DEFAULT_WIDTH;
+    const uint32_t output_height =
+        app->output_height > 0 ? (uint32_t) app->output_height : DEFAULT_HEIGHT;
+
+    uint32_t before = (uint32_t) app->configured_count;
+
+    xdg_toplevel_set_maximized(app->xdg_toplevel);
+    wl_display_flush(app->display);
+
+    if (wait_for_configure_state(app, before, 1, 0, output_width, output_height) != 1)
+        return fail("maximize configure timeout", app->configured_width);
+
+    wl_display_flush(app->display);
+
+    app->extent.width  = output_width;
+    app->extent.height = output_height;
+
+    if (create_swapchain(app, VK_PRESENT_MODE_FIFO_KHR, app->extent) != 0)
+        return fail("maximized swapchain", 0);
+
+    if (render_frame(app, 1) != 0)
+        return 1;
+
+    printf("wsi: maximized %ux%u\n", app->extent.width, app->extent.height);
+
+    before = (uint32_t) app->configured_count;
+
+    xdg_toplevel_unset_maximized(app->xdg_toplevel);
+    wl_display_flush(app->display);
+
+    if (wait_for_configure_state(app, before, 0, 0, restore_width, restore_height) != 1)
+        return fail("unmaximize configure timeout", app->configured_width);
+
+    wl_display_flush(app->display);
+
+    app->extent.width  = restore_width;
+    app->extent.height = restore_height;
+
+    if (create_swapchain(app, VK_PRESENT_MODE_FIFO_KHR, app->extent) != 0)
+        return fail("unmaximized swapchain", 0);
+
+    if (render_frame(app, 1) != 0)
+        return 1;
+
+    printf("wsi: unmaximized %ux%u\n", app->extent.width, app->extent.height);
+
+    before = (uint32_t) app->configured_count;
+
+    xdg_toplevel_set_fullscreen(app->xdg_toplevel, NULL);
+    wl_display_flush(app->display);
+
+    if (wait_for_configure_state(app, before, 0, 1, output_width, output_height) != 1)
+        return fail("fullscreen configure timeout", app->configured_width);
+
+    wl_display_flush(app->display);
+
+    app->extent.width  = output_width;
+    app->extent.height = output_height;
+
+    if (create_swapchain(app, VK_PRESENT_MODE_FIFO_KHR, app->extent) != 0)
+        return fail("fullscreen swapchain", 0);
+
+    if (render_frame(app, 1) != 0)
+        return 1;
+
+    printf("wsi: fullscreen %ux%u\n", app->extent.width, app->extent.height);
+
+    before = (uint32_t) app->configured_count;
+
+    xdg_toplevel_unset_fullscreen(app->xdg_toplevel);
+    wl_display_flush(app->display);
+
+    if (wait_for_configure_state(app, before, 0, 0, restore_width, restore_height) != 1)
+        return fail("unfullscreen configure timeout", app->configured_width);
+
+    wl_display_flush(app->display);
+
+    app->extent.width  = restore_width;
+    app->extent.height = restore_height;
+
+    if (create_swapchain(app, VK_PRESENT_MODE_FIFO_KHR, app->extent) != 0)
+        return fail("unfullscreen swapchain", 0);
+
+    if (render_frame(app, 1) != 0)
+        return 1;
+
+    printf("wsi: unfullscreen %ux%u\n", app->extent.width, app->extent.height);
+
+    return 0;
+}
+
 int main(int argc, char** argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
 
@@ -1334,6 +1469,8 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--resize-test") == 0)
             app.resize_test = 1;
+        else if (strcmp(argv[i], "--states-test") == 0)
+            app.states_test = 1;
         else if (strcmp(argv[i], "--fullscreen") == 0)
             app.fullscreen = 1;
         else
@@ -1414,6 +1551,13 @@ int main(int argc, char** argv) {
         return fail("presentModes", result);
 
     if (run_present_modes(&app, modes, mode_count) != 0) {
+        destroy_vulkan(&app);
+        finish_wayland(&app);
+
+        return 1;
+    }
+
+    if (app.states_test && run_state_tests(&app) != 0) {
         destroy_vulkan(&app);
         finish_wayland(&app);
 

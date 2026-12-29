@@ -44,30 +44,34 @@ namespace {
     constexpr u32 max_dmabuf_params   = 8;
     constexpr u32 max_frame_callbacks = 8;
 
-    constexpr u32 object_display         = 1;
-    constexpr u32 object_registry        = 2;
-    constexpr u32 object_callback        = 3;
-    constexpr u32 object_compositor      = 4;
-    constexpr u32 object_surface         = 5;
-    constexpr u32 object_region          = 6;
-    constexpr u32 object_shm             = 7;
-    constexpr u32 object_pool            = 8;
-    constexpr u32 object_buffer          = 9;
-    constexpr u32 object_seat            = 10;
-    constexpr u32 object_keyboard        = 11;
-    constexpr u32 object_xdg_base        = 12;
-    constexpr u32 object_xdg_surface     = 13;
-    constexpr u32 object_xdg_toplevel    = 14;
-    constexpr u32 object_pointer         = 15;
-    constexpr u32 object_subcompositor   = 16;
-    constexpr u32 object_subsurface      = 17;
-    constexpr u32 object_positioner      = 18;
-    constexpr u32 object_popup           = 19;
-    constexpr u32 object_dmabuf          = 20;
-    constexpr u32 object_dmabuf_params   = 21;
-    constexpr u32 object_tearing_manager = 22;
-    constexpr u32 object_tearing         = 23;
-    constexpr u32 object_output          = 24;
+    constexpr u32 object_display               = 1;
+    constexpr u32 object_registry              = 2;
+    constexpr u32 object_callback              = 3;
+    constexpr u32 object_compositor            = 4;
+    constexpr u32 object_surface               = 5;
+    constexpr u32 object_region                = 6;
+    constexpr u32 object_shm                   = 7;
+    constexpr u32 object_pool                  = 8;
+    constexpr u32 object_buffer                = 9;
+    constexpr u32 object_seat                  = 10;
+    constexpr u32 object_keyboard              = 11;
+    constexpr u32 object_xdg_base              = 12;
+    constexpr u32 object_xdg_surface           = 13;
+    constexpr u32 object_xdg_toplevel          = 14;
+    constexpr u32 object_pointer               = 15;
+    constexpr u32 object_subcompositor         = 16;
+    constexpr u32 object_subsurface            = 17;
+    constexpr u32 object_positioner            = 18;
+    constexpr u32 object_popup                 = 19;
+    constexpr u32 object_dmabuf                = 20;
+    constexpr u32 object_dmabuf_params         = 21;
+    constexpr u32 object_tearing_manager       = 22;
+    constexpr u32 object_tearing               = 23;
+    constexpr u32 object_output                = 24;
+    constexpr u32 object_fifo_manager          = 25;
+    constexpr u32 object_fifo                  = 26;
+    constexpr u32 object_commit_timing_manager = 27;
+    constexpr u32 object_commit_timer          = 28;
 
     constexpr u32 global_compositor    = 1;
     constexpr u32 global_shm           = 2;
@@ -77,6 +81,8 @@ namespace {
     constexpr u32 global_dmabuf        = 6;
     constexpr u32 global_tearing       = 7;
     constexpr u32 global_output        = 8;
+    constexpr u32 global_fifo          = 9;
+    constexpr u32 global_commit_timing = 10;
 
     constexpr u32 seat_pointer_capability  = 1;
     constexpr u32 seat_keyboard_capability = 2;
@@ -162,6 +168,10 @@ namespace {
         u32      popup_x;
         u32      popup_y;
         bool     configured;
+        bool     maximized;
+        bool     fullscreen;
+        u32      restore_width;
+        u32      restore_height;
     };
 
     struct xdg_toplevel {
@@ -490,12 +500,30 @@ namespace {
 
     void send_xdg_configure(client& peer, xdg_surface& target, i32 width, i32 height) {
         if (target.toplevel_id != 0) {
+            u32 states[4]   = {};
+            u32 state_count = 0;
+
+            if (target.maximized)
+                states[state_count++] = 1;
+
+            if (target.fullscreen)
+                states[state_count++] = 2;
+
+            if (target.window != nullptr && state.focused == &peer &&
+                state.focused_surface == target.window->id)
+                states[state_count++] = 4;
+
             wl::writer toplevel;
 
             toplevel.begin(target.toplevel_id, 0);
             toplevel.put_i32(width);
             toplevel.put_i32(height);
-            toplevel.put_u32(0);
+            toplevel.put_u32(state_count * static_cast<u32>(sizeof(u32)));
+
+            for (u32 index = 0; index < state_count; ++index) {
+                toplevel.put_u32(states[index]);
+            }
+
             send_event(peer, toplevel);
         }
 
@@ -1350,7 +1378,7 @@ namespace {
             const u32 id = arguments.get_u32();
 
             if (create_object(peer, id, object_registry, nullptr) != nullptr) {
-                send_global(peer, id, global_compositor, "wl_compositor", 1);
+                send_global(peer, id, global_compositor, "wl_compositor", 4);
                 send_global(peer, id, global_shm, "wl_shm", 1);
                 send_global(peer, id, global_seat, "wl_seat", 4);
                 send_global(peer, id, global_xdg, "xdg_wm_base", 1);
@@ -1358,6 +1386,9 @@ namespace {
                 send_global(peer, id, global_dmabuf, "zwp_linux_dmabuf_v1", 3);
                 send_global(peer, id, global_tearing, "wp_tearing_control_manager_v1", 1);
                 send_global(peer, id, global_output, "wl_output", 1);
+                send_global(peer, id, global_fifo, "wp_fifo_manager_v1", 1);
+                send_global(peer, id, global_commit_timing, "wp_commit_timing_manager_v1",
+                            1);
             }
         }
     }
@@ -1421,6 +1452,13 @@ namespace {
         else if (name == global_output && strcmp(interface, "wl_output") == 0) {
             if (create_object(peer, id, object_output, nullptr) != nullptr)
                 send_output_info(peer, id);
+        }
+        else if (name == global_fifo && strcmp(interface, "wp_fifo_manager_v1") == 0) {
+            create_object(peer, id, object_fifo_manager, nullptr);
+        }
+        else if (name == global_commit_timing &&
+                 strcmp(interface, "wp_commit_timing_manager_v1") == 0) {
+            create_object(peer, id, object_commit_timing_manager, nullptr);
         }
     }
 
@@ -2106,6 +2144,64 @@ namespace {
             target.configured = true;
     }
 
+    void apply_xdg_toplevel_state(client& peer, xdg_surface& target, bool maximized,
+                                  bool fullscreen) {
+        if (target.window == nullptr)
+            return;
+
+        surface& window = *target.window;
+
+        const bool was_active = target.maximized || target.fullscreen;
+        const bool active     = maximized || fullscreen;
+
+        if (!was_active && active) {
+            u32 width  = 0;
+            u32 height = 0;
+
+            surface_extent(window, width, height);
+
+            // The client may be recreating its swapchain when it requests a
+            // state change, so the surface can briefly have no committed
+            // buffer.  Fall back to the configured visible extent in that case.
+            if (width == 0 || height == 0) {
+                width  = window.visible_width;
+                height = window.visible_height;
+            }
+
+            if (width == 0 || height == 0) {
+                width  = target.restore_width;
+                height = target.restore_height;
+            }
+
+            target.restore_width  = width;
+            target.restore_height = height;
+        }
+
+        target.maximized  = maximized;
+        target.fullscreen = fullscreen;
+
+        damage_surface(window);
+
+        if (active) {
+            const platform::display_mode mode = state.display->mode();
+
+            window.visible_width  = mode.width;
+            window.visible_height = mode.height;
+
+            send_xdg_configure(peer, target, static_cast<i32>(mode.width),
+                               static_cast<i32>(mode.height));
+        }
+        else {
+            window.visible_width  = target.restore_width;
+            window.visible_height = target.restore_height;
+
+            send_xdg_configure(peer, target, static_cast<i32>(target.restore_width),
+                               static_cast<i32>(target.restore_height));
+        }
+
+        damage_surface(window);
+    }
+
     void handle_xdg_toplevel(client& peer, u32 opcode, wl::reader& arguments,
                              object& entry) {
         xdg_toplevel& target = *static_cast<xdg_toplevel*>(entry.data);
@@ -2118,32 +2214,141 @@ namespace {
             return;
         }
 
-        if (opcode != 5 && opcode != 6)
-            return;
-
-        arguments.get_u32(); // seat
-        arguments.get_u32(); // serial
-
         object* xdg_entry = find_object(peer, target.xdg_surface_id);
 
         if (xdg_entry == nullptr || xdg_entry->type != object_xdg_surface)
             return;
 
-        surface* window = static_cast<xdg_surface*>(xdg_entry->data)->window;
+        xdg_surface& role = *static_cast<xdg_surface*>(xdg_entry->data);
 
-        if (window == nullptr || window->current == nullptr)
+        switch (opcode) {
+        case 1:
+            arguments.get_u32();
+
+            return;
+        case 2:
+        case 3:
+            (void) arguments.get_string();
+
+            return;
+        case 4:
+            arguments.get_u32();
+            arguments.get_u32();
+            arguments.get_i32();
+            arguments.get_i32();
+
+            return;
+        case 5:
+        case 6: {
+            arguments.get_u32(); // seat
+            arguments.get_u32(); // serial
+
+            surface* window = role.window;
+
+            if (window == nullptr || window->current == nullptr)
+                return;
+
+            state.grabbed      = window;
+            state.resizing     = opcode == 6;
+            state.resize_edges = opcode == 6 ? arguments.get_u32() : 0;
+            state.grab_dx      = static_cast<i32>(state.pointer_x - window->x);
+            state.grab_dy      = static_cast<i32>(state.pointer_y - window->y);
+            state.grab_dx      = static_cast<i32>(state.pointer_x - window->x);
+            state.grab_dy      = static_cast<i32>(state.pointer_y - window->y);
+
+            surface_extent(*window, state.resize_start_width, state.resize_start_height);
+
+            state.resize_start_x = state.pointer_x;
+            state.resize_start_y = state.pointer_y;
+
+            return;
+        }
+        case 7:
+        case 8:
+            arguments.get_i32();
+            arguments.get_i32();
+
+            return;
+        case 9:
+            apply_xdg_toplevel_state(peer, role, true, role.fullscreen);
+
+            return;
+        case 10:
+            apply_xdg_toplevel_state(peer, role, false, role.fullscreen);
+
+            return;
+        case 11:
+            arguments.get_u32(); // output
+            apply_xdg_toplevel_state(peer, role, role.maximized, true);
+
+            return;
+        case 12:
+            apply_xdg_toplevel_state(peer, role, role.maximized, false);
+
+            return;
+        case 13:
+            return;
+        default:
+            return;
+        }
+    }
+
+    void handle_fifo_manager(client& peer, u32 opcode, wl::reader& arguments,
+                             object& entry) {
+        if (opcode == 0) {
+            destroy_object(peer, entry.id);
+
+            return;
+        }
+
+        if (opcode != 1)
             return;
 
-        state.grabbed      = window;
-        state.resizing     = opcode == 6;
-        state.resize_edges = opcode == 6 ? arguments.get_u32() : 0;
-        state.grab_dx      = static_cast<i32>(state.pointer_x - window->x);
-        state.grab_dy      = static_cast<i32>(state.pointer_y - window->y);
+        const u32 id         = arguments.get_u32();
+        const u32 surface_id = arguments.get_u32();
 
-        surface_extent(*window, state.resize_start_width, state.resize_start_height);
+        if (create_object(peer, id, object_fifo, nullptr) != nullptr)
+            report("compositor: fifo surface %u\n", surface_id);
+    }
 
-        state.resize_start_x = state.pointer_x;
-        state.resize_start_y = state.pointer_y;
+    void handle_fifo(client& peer, u32 opcode, wl::reader& arguments, object& entry) {
+        (void) arguments;
+
+        if (opcode == 2)
+            destroy_object(peer, entry.id);
+    }
+
+    void handle_commit_timing_manager(client& peer, u32 opcode, wl::reader& arguments,
+                                      object& entry) {
+        if (opcode == 0) {
+            destroy_object(peer, entry.id);
+
+            return;
+        }
+
+        if (opcode != 1)
+            return;
+
+        const u32 id = arguments.get_u32();
+
+        arguments.get_u32(); // surface
+
+        (void) create_object(peer, id, object_commit_timer, nullptr);
+    }
+
+    void handle_commit_timer(client& peer, u32 opcode, wl::reader& arguments,
+                             object& entry) {
+        if (opcode == 1) {
+            destroy_object(peer, entry.id);
+
+            return;
+        }
+
+        if (opcode == 0) {
+            arguments.get_u32();
+            arguments.get_u32();
+            arguments.get_u32();
+        }
     }
 
     void handle_tearing_manager(client& peer, u32 opcode, wl::reader& arguments,
@@ -2348,6 +2553,18 @@ namespace {
             if (header.opcode == 0)
                 destroy_object(peer, header.object);
 
+            break;
+        case object_fifo_manager:
+            handle_fifo_manager(peer, header.opcode, arguments, *entry);
+            break;
+        case object_fifo:
+            handle_fifo(peer, header.opcode, arguments, *entry);
+            break;
+        case object_commit_timing_manager:
+            handle_commit_timing_manager(peer, header.opcode, arguments, *entry);
+            break;
+        case object_commit_timer:
+            handle_commit_timer(peer, header.opcode, arguments, *entry);
             break;
         case object_seat:
             handle_seat(peer, header.opcode, arguments, *entry);

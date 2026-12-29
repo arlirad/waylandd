@@ -195,9 +195,15 @@ timeout "${WAYLAND_QEMU_TIMEOUT:-285}" "$qemu" -cdrom "$build/wayland.iso" \
 qemu_pid=$!
 if [ "$real_input" -eq 1 ]; then
     # Inject only after the client's surface mapped: before that the
-    # compositor has no focused client and drops the events.
+    # compositor has no focused client and drops the events.  The WSI client
+    # runs its configure-state transitions before waiting for the pointer
+    # resize, so wait for that marker first.
+    ready_marker="compositor: presented"
+    if [ "$wsi" -eq 1 ]; then
+        ready_marker="wsi: unfullscreen"
+    fi
     for _ in $(seq 1 600); do
-        if grep -qF "compositor: presented" "$log" 2>/dev/null; then
+        if grep -qF "$ready_marker" "$log" 2>/dev/null; then
             break
         fi
         kill -0 "$qemu_pid" 2>/dev/null || break
@@ -242,9 +248,11 @@ fi
 
 if [ "$wsi" -eq 1 ]; then
     for pattern in "VK_WSI_OK" "compositor: dmabuf imported" \
-        "wsi: triangle verified" "wsi: present mode FIFO" \
-        "wsi: present mode MAILBOX" "wsi: present mode IMMEDIATE" \
-        "wsi: frame callback ok"; do
+        "compositor: fifo surface" "wsi: triangle verified" \
+        "wsi: present mode FIFO" "wsi: present mode MAILBOX" \
+        "wsi: present mode IMMEDIATE" "wsi: frame callback ok" \
+        "wsi: maximized" "wsi: unmaximized" "wsi: fullscreen" \
+        "wsi: unfullscreen"; do
         if ! grep -qF "$pattern" "$log"; then
             echo "wayland smoke: missing output: $pattern" >&2
             exit 1
@@ -263,9 +271,11 @@ fi
 
 if [ "$direct" -eq 1 ]; then
     for pattern in "VK_WSI_OK" "compositor: dmabuf imported" \
-        "compositor: direct scanout 640x480" "wsi: triangle verified 640x480" \
-        "wsi: present mode FIFO" "wsi: present mode MAILBOX" \
-        "wsi: present mode IMMEDIATE" "wsi: frame callback ok"; do
+        "compositor: fifo surface" "compositor: direct scanout 640x480" \
+        "wsi: triangle verified 640x480" "wsi: present mode FIFO" \
+        "wsi: present mode MAILBOX" "wsi: present mode IMMEDIATE" \
+        "wsi: frame callback ok" "wsi: maximized" "wsi: unmaximized" \
+        "wsi: fullscreen" "wsi: unfullscreen"; do
         if ! grep -qF "$pattern" "$log"; then
             echo "wayland smoke: missing direct output: $pattern" >&2
             exit 1

@@ -98,12 +98,13 @@ int main() {
         const char* executable = "/bin/wayland-wsi-client";
 #if defined(WAYLAND_WSI_DIRECT)
         char* arguments[] = {(char*) "wayland-wsi-client", (char*) socket_path,
-                             (char*) "--fullscreen", NULL};
+                             (char*) "--fullscreen", (char*) "--states-test", NULL};
 #elif defined(WAYLAND_WSI_RESIZE)
         char* arguments[] = {(char*) "wayland-wsi-client", (char*) socket_path,
-                             (char*) "--resize-test", NULL};
+                             (char*) "--resize-test", (char*) "--states-test", NULL};
 #else
-        char* arguments[] = {(char*) "wayland-wsi-client", (char*) socket_path, NULL};
+        char* arguments[] = {(char*) "wayland-wsi-client", (char*) socket_path,
+                             (char*) "--states-test", NULL};
 #endif
 #elif defined(WAYLAND_VULKAN_CLIENT)
         const char* executable = "/bin/wayland-vulkan-client";
