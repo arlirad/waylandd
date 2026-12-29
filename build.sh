@@ -45,6 +45,15 @@ if [ -z "$builtins" ]; then
     exit 1
 fi
 
+vulkan=0
+if [ -f "$sysroot/lib/libvulkan.so" ] &&
+    [ -f "$sysroot/lib/libvulkan.so.1" ] &&
+    [ -f "$sysroot/lib/libvulkan_virtio.so" ] &&
+    [ -f "$sysroot/lib/libdrm.so.2" ] &&
+    [ -f "$sysroot/lib/include/vulkan/vulkan.h" ]; then
+    vulkan=1
+fi
+
 mkdir -p "$out/obj" "$out/bin"
 
 compile() {
@@ -85,6 +94,35 @@ compile -c "$root/tests/client.cpp" -o "$out/obj/client.o"
     -Wl,-no-pie -Wl,-e,_start -Wl,-Ttext-segment=0x40000000 \
     -o "$out/bin/wayland-client" "$crt0" "$out/obj/client.o" \
     "$sysroot/lib/libastia_libc.a" "$builtins"
+
+if [ "$vulkan" -eq 1 ]; then
+    compile_c_pie() {
+        # shellcheck disable=SC2086
+        "$clang" --target="$target" -DWAYLAND_CROSS=1 -ffreestanding -fno-builtin \
+            -fPIE -fno-stack-protector -fno-asynchronous-unwind-tables $arch_flags \
+            -nostdinc -isystem "$resource/include" \
+            -isystem "$sysroot/lib/include" -isystem "$sysroot/include" \
+            -I"$root/tests" "$@"
+    }
+    compile_vulkan() {
+        # shellcheck disable=SC2086
+        "$cxx" --target="$target" -DWAYLAND_CROSS=1 -DWAYLAND_VULKAN=1 \
+            -ffreestanding -fno-builtin -fPIE -fno-stack-protector \
+            -fno-asynchronous-unwind-tables $arch_flags -nostdinc \
+            -isystem "$resource/include" -isystem "$sysroot/lib/include" \
+            -isystem "$sysroot/include" -std=c++20 -fno-exceptions -fno-rtti \
+            -fno-threadsafe-statics -fno-use-cxa-atexit -I"$root/src" \
+            -I"$root/tests" "$@"
+    }
+
+    compile_c_pie -c "$root/tests/vulkan_frame.c" -o "$out/obj/vulkan_frame.o"
+    compile_vulkan -c "$root/tests/client.cpp" -o "$out/obj/client-vulkan.o"
+    "$cxx" --target="$target" -nostdlib -Wl,-Bdynamic -Wl,-pie -Wl,-e,_start \
+        -Wl,--dynamic-linker=/lib/ld.astia.so -Wl,-rpath-link,"$sysroot/lib" \
+        -Wl,--allow-shlib-undefined -o "$out/bin/wayland-vulkan-client" \
+        "$crt0" "$builtins" "$out/obj/client-vulkan.o" "$out/obj/vulkan_frame.o" \
+        "$sysroot/lib/libvulkan.so" "$sysroot/lib/libc.so"
+fi
 
 printf 'built Wayland compositor:'
 for binary in "$out"/bin/*; do printf ' %s' "$(basename "$binary")"; done

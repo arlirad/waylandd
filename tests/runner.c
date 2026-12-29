@@ -30,7 +30,11 @@ static void list_dev() {
     closedir(directory);
 }
 
-static char* const environment[] = {(char*) "PATH=/bin", NULL};
+static char* const environment[] = {
+    (char*) "PATH=/bin",
+    (char*) "VK_DRIVER_FILES=/etc/vulkan/icd.d/virtio_icd.x86_64.json",
+    NULL,
+};
 
 static int wait_child(int pid) {
     int status = 0;
@@ -90,15 +94,20 @@ int main() {
 
     const int client = fork();
     if (client == 0) {
-#ifdef WAYLAND_EXPECT_POINTER
-        char* arguments[] = {(char*) "wayland-client", (char*) socket_path,
-                             (char*) "--expect-key", (char*) "--expect-pointer", NULL};
+#if defined(WAYLAND_VULKAN_CLIENT)
+        const char* executable = "/bin/wayland-vulkan-client";
+        char* arguments[] = {(char*) "wayland-vulkan-client", (char*) socket_path, NULL};
+#elif defined(WAYLAND_EXPECT_POINTER)
+        const char* executable  = "/bin/wayland-client";
+        char*       arguments[] = {(char*) "wayland-client", (char*) socket_path,
+                                   (char*) "--expect-key", (char*) "--expect-pointer", NULL};
 #else
-        char* arguments[] = {(char*) "wayland-client", (char*) socket_path,
-                             (char*) "--expect-key", NULL};
+        const char* executable  = "/bin/wayland-client";
+        char*       arguments[] = {(char*) "wayland-client", (char*) socket_path,
+                                   (char*) "--expect-key", NULL};
 #endif
 
-        execve("/bin/wayland-client", arguments, environment);
+        execve(executable, arguments, environment);
         _exit(127);
     }
 
