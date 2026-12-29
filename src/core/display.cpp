@@ -24,6 +24,7 @@ namespace {
     using wl::i32;
     using wl::u32;
     using wl::u64;
+    using i64 = int64_t;
     using wl::u8;
     using wl::usz;
 
@@ -143,8 +144,8 @@ namespace {
         bool         used;
         bool         configured;
         bool         mapped;
-        u32          x;
-        u32          y;
+        i32          x;
+        i32          y;
         u32          z;
         buffer*      attached;
         buffer*      current;
@@ -155,6 +156,8 @@ namespace {
         u32          pending_buffer_scale     = 1;
         u32          visible_width;
         u32          visible_height;
+        bool         attached_clear;
+        bool         commit_deferred;
         xdg_surface* role;
         subsurface*  sub;
     };
@@ -165,13 +168,26 @@ namespace {
         u32      toplevel_id;
         u32      popup_id;
         bool     popup;
-        u32      popup_x;
-        u32      popup_y;
+        surface* popup_parent;
+        i32      popup_x;
+        i32      popup_y;
+        u32      popup_width;
+        u32      popup_height;
         bool     configured;
         bool     maximized;
         bool     fullscreen;
         u32      restore_width;
         u32      restore_height;
+        i32      window_x;
+        i32      window_y;
+        u32      window_width;
+        u32      window_height;
+        bool     has_window_geometry;
+        i32      pending_window_x;
+        i32      pending_window_y;
+        u32      pending_window_width;
+        u32      pending_window_height;
+        bool     pending_window_geometry;
     };
 
     struct xdg_toplevel {
@@ -183,18 +199,26 @@ namespace {
         u32 id;
         u32 width;
         u32 height;
+        i32 anchor_x;
+        i32 anchor_y;
+        u32 anchor_width;
+        u32 anchor_height;
+        u32 anchor;
+        u32 gravity;
+        u32 constraint_adjustment;
         i32 offset_x;
         i32 offset_y;
     };
 
     struct popup {
-        u32 id;
-        u32 xdg_surface_id;
-        u32 parent_surface_id;
-        i32 x;
-        i32 y;
-        u32 width;
-        u32 height;
+        u32  id;
+        u32  xdg_surface_id;
+        u32  parent_surface_id;
+        i32  x;
+        i32  y;
+        u32  width;
+        u32  height;
+        bool grabbed;
     };
 
     struct subsurface {
@@ -203,6 +227,15 @@ namespace {
         surface* parent;
         i32      x;
         i32      y;
+        i32      pending_x;
+        i32      pending_y;
+        bool     pending_position;
+        surface* pending_sibling;
+        i32      pending_place;
+        bool     pending_stack;
+        surface* stack_reference;
+        i32      stack_direction;
+        bool     synchronized;
     };
 
     struct keyboard {
@@ -258,6 +291,8 @@ namespace {
         client*                 focused;
         u32                     focused_surface;
         surface*                cursor;
+        xdg_surface*            popup_grab;
+        client*                 popup_grab_owner;
         u32                     pointer_x;
         u32                     pointer_y;
         u32                     pointer_buttons;
@@ -536,6 +571,32 @@ namespace {
         target.configured = false;
     }
 
+    void send_popup_done(client& peer, u32 popup_id) {
+        if (popup_id == 0)
+            return;
+
+        wl::writer message;
+
+        message.begin(popup_id, 1);
+        send_event(peer, message);
+    }
+
+    void send_popup_configure(client& peer, xdg_surface& target) {
+        if (target.popup_id == 0)
+            return;
+
+        wl::writer configure;
+
+        configure.begin(target.popup_id, 0);
+        configure.put_i32(target.popup_x);
+        configure.put_i32(target.popup_y);
+        configure.put_i32(static_cast<i32>(target.popup_width));
+        configure.put_i32(static_cast<i32>(target.popup_height));
+        send_event(peer, configure);
+
+        send_xdg_configure(peer, target, 0, 0);
+    }
+
     void send_seat_capabilities(client& peer, u32 seat_id) {
         wl::writer message;
 
@@ -701,6 +762,207 @@ namespace {
                                     source.format};
     }
 
+    struct popup_placement {
+        i32 x;
+        i32 y;
+        u32 width;
+        u32 height;
+    };
+
+    bool edge_has_left(u32 value) {
+        return value == 3 || value == 5 || value == 6;
+    }
+
+    bool edge_has_right(u32 value) {
+        return value == 4 || value == 7 || value == 8;
+    }
+
+    bool edge_has_top(u32 value) {
+        return value == 1 || value == 5 || value == 7;
+    }
+
+    bool edge_has_bottom(u32 value) {
+        return value == 2 || value == 6 || value == 8;
+    }
+
+    u32 flip_horizontal(u32 value) {
+        switch (value) {
+        case 3:
+            return 4;
+        case 4:
+            return 3;
+        case 5:
+            return 7;
+        case 6:
+            return 8;
+        case 7:
+            return 5;
+        case 8:
+            return 6;
+        default:
+            return value;
+        }
+    }
+
+    u32 flip_vertical(u32 value) {
+        switch (value) {
+        case 1:
+            return 2;
+        case 2:
+            return 1;
+        case 5:
+            return 6;
+        case 6:
+            return 5;
+        case 7:
+            return 8;
+        case 8:
+            return 7;
+        default:
+            return value;
+        }
+    }
+
+    i32 anchor_point_x(const positioner& place, u32 anchor) {
+        if (edge_has_left(anchor))
+            return place.anchor_x;
+
+        if (edge_has_right(anchor))
+            return place.anchor_x + static_cast<i32>(place.anchor_width);
+
+        return place.anchor_x + static_cast<i32>(place.anchor_width / 2);
+    }
+
+    i32 anchor_point_y(const positioner& place, u32 anchor) {
+        if (edge_has_top(anchor))
+            return place.anchor_y;
+
+        if (edge_has_bottom(anchor))
+            return place.anchor_y + static_cast<i32>(place.anchor_height);
+
+        return place.anchor_y + static_cast<i32>(place.anchor_height / 2);
+    }
+
+    i32 gravity_offset_x(u32 gravity, u32 width) {
+        if (edge_has_left(gravity))
+            return -static_cast<i32>(width);
+
+        if (edge_has_right(gravity))
+            return 0;
+
+        return -static_cast<i32>(width / 2);
+    }
+
+    i32 gravity_offset_y(u32 gravity, u32 height) {
+        if (edge_has_top(gravity))
+            return -static_cast<i32>(height);
+
+        if (edge_has_bottom(gravity))
+            return 0;
+
+        return -static_cast<i32>(height / 2);
+    }
+
+    popup_placement raw_popup_placement(const positioner& place, bool flip_x,
+                                        bool flip_y) {
+        u32 anchor  = place.anchor;
+        u32 gravity = place.gravity;
+
+        if (flip_x) {
+            anchor  = flip_horizontal(anchor);
+            gravity = flip_horizontal(gravity);
+        }
+
+        if (flip_y) {
+            anchor  = flip_vertical(anchor);
+            gravity = flip_vertical(gravity);
+        }
+
+        popup_placement result{};
+
+        result.width  = place.width;
+        result.height = place.height;
+        result.x      = anchor_point_x(place, anchor) + place.offset_x +
+                   gravity_offset_x(gravity, place.width);
+        result.y = anchor_point_y(place, anchor) + place.offset_y +
+                   gravity_offset_y(gravity, place.height);
+
+        return result;
+    }
+
+    popup_placement place_popup(const positioner& place, i32 origin_x, i32 origin_y,
+                                const platform::display_mode& mode) {
+        popup_placement result = raw_popup_placement(place, false, false);
+
+        const auto constrained_x = [&](const popup_placement& candidate) {
+            const i32 left  = origin_x + candidate.x;
+            const i32 right = left + static_cast<i32>(candidate.width);
+
+            return left < 0 || right > static_cast<i32>(mode.width);
+        };
+
+        const auto constrained_y = [&](const popup_placement& candidate) {
+            const i32 top    = origin_y + candidate.y;
+            const i32 bottom = top + static_cast<i32>(candidate.height);
+
+            return top < 0 || bottom > static_cast<i32>(mode.height);
+        };
+
+        bool flip_x = false;
+
+        if ((place.constraint_adjustment & 4u) != 0 && constrained_x(result)) {
+            const popup_placement flipped = raw_popup_placement(place, true, false);
+
+            if (!constrained_x(flipped)) {
+                result = flipped;
+                flip_x = true;
+            }
+        }
+
+        if ((place.constraint_adjustment & 8u) != 0 && constrained_y(result)) {
+            const popup_placement flipped = raw_popup_placement(place, flip_x, true);
+
+            if (!constrained_y(flipped))
+                result = flipped;
+        }
+
+        if ((place.constraint_adjustment & 1u) != 0 && constrained_x(result)) {
+            i32       x = origin_x + result.x;
+            const i32 maximum =
+                static_cast<i32>(mode.width) - static_cast<i32>(result.width);
+
+            if (x < 0)
+                x = 0;
+
+            if (maximum >= 0 && x > maximum)
+                x = maximum;
+
+            result.x = x - origin_x;
+        }
+
+        if ((place.constraint_adjustment & 2u) != 0 && constrained_y(result)) {
+            i32       y = origin_y + result.y;
+            const i32 maximum =
+                static_cast<i32>(mode.height) - static_cast<i32>(result.height);
+
+            if (y < 0)
+                y = 0;
+
+            if (maximum >= 0 && y > maximum)
+                y = maximum;
+
+            result.y = y - origin_y;
+        }
+
+        if ((place.constraint_adjustment & 16u) != 0 && result.width > mode.width)
+            result.width = mode.width;
+
+        if ((place.constraint_adjustment & 32u) != 0 && result.height > mode.height)
+            result.height = mode.height;
+
+        return result;
+    }
+
     void deliver_input();
     void damage_add(u32 x, u32 y, u32 width, u32 height);
     void damage_surface(const surface& item);
@@ -718,8 +980,13 @@ namespace {
 
                     surface_extent(item, width, height);
 
-                    if (x >= item.x && x < item.x + width && y >= item.y &&
-                        y < item.y + height) {
+                    const i64 left   = item.x;
+                    const i64 top    = item.y;
+                    const i64 right  = left + static_cast<i64>(width);
+                    const i64 bottom = top + static_cast<i64>(height);
+
+                    if (static_cast<i64>(x) >= left && static_cast<i64>(x) < right &&
+                        static_cast<i64>(y) >= top && static_cast<i64>(y) < bottom) {
                         *owner = &peer;
 
                         return &item;
@@ -785,11 +1052,318 @@ namespace {
         }
     }
 
+    bool surface_effectively_synchronized(const surface& item) {
+        if (item.sub == nullptr)
+            return false;
+
+        if (item.sub->synchronized)
+            return true;
+
+        return item.sub->parent != nullptr &&
+               surface_effectively_synchronized(*item.sub->parent);
+    }
+
+    bool surface_can_map(const surface& target) {
+        if (target.role != nullptr && target.role->popup)
+            return target.role->popup_parent != nullptr &&
+                   target.role->popup_parent->mapped;
+
+        if (target.sub != nullptr)
+            return target.sub->parent != nullptr && target.sub->parent->mapped;
+
+        return true;
+    }
+
+    void restack_surface(client& peer, surface& child, surface& reference, bool above) {
+        (void) peer;
+
+        surface* order[max_clients * max_surfaces];
+
+        u32 count = 0;
+
+        for (client& owner : state.clients) {
+            for (surface& item : owner.surfaces) {
+                if (item.used && item.mapped)
+                    order[count++] = &item;
+            }
+        }
+
+        for (u32 index = 1; index < count; ++index) {
+            surface* value = order[index];
+
+            u32 position = index;
+
+            while (position > 0 && order[position - 1]->z > value->z) {
+                order[position] = order[position - 1];
+
+                --position;
+            }
+
+            order[position] = value;
+        }
+
+        u32 child_index     = count;
+        u32 reference_index = count;
+
+        for (u32 index = 0; index < count; ++index) {
+            if (order[index] == &child)
+                child_index = index;
+
+            if (order[index] == &reference)
+                reference_index = index;
+        }
+
+        if (child_index == count || reference_index == count)
+            return;
+
+        for (u32 index = child_index; index + 1 < count; ++index) {
+            order[index] = order[index + 1];
+        }
+
+        --count;
+
+        reference_index = count;
+
+        for (u32 index = 0; index < count; ++index) {
+            if (order[index] == &reference)
+                reference_index = index;
+        }
+
+        const u32 insertion = above ? reference_index + 1 : reference_index;
+
+        for (u32 index = count; index > insertion; --index) {
+            order[index] = order[index - 1];
+        }
+
+        order[insertion] = &child;
+
+        ++count;
+
+        for (u32 index = 0; index < count; ++index) {
+            order[index]->z = index;
+        }
+
+        state.next_z = count;
+
+        damage_add(0, 0, state.canvas_width, state.canvas_height);
+    }
+
+    void map_surface(client& peer, surface& target) {
+        if (target.mapped)
+            return;
+
+        target.mapped = true;
+        target.z      = state.next_z++;
+
+        u32 width  = 0;
+        u32 height = 0;
+
+        surface_extent(target, width, height);
+
+        if (target.role != nullptr && target.role->popup) {
+            surface* parent = target.role->popup_parent;
+            if (parent != nullptr) {
+                i32 geometry_x = 0;
+                i32 geometry_y = 0;
+
+                if (parent->role != nullptr) {
+                    geometry_x = parent->role->window_x;
+                    geometry_y = parent->role->window_y;
+                }
+
+                target.x = parent->x + geometry_x + target.role->popup_x;
+                target.y = parent->y + geometry_y + target.role->popup_y;
+            }
+            else {
+                target.x = target.role->popup_x;
+                target.y = target.role->popup_y;
+            }
+
+            report("compositor: popup %ux%u at %d,%d\n", target.role->popup_width,
+                   target.role->popup_height, target.x, target.y);
+        }
+        else if (target.sub != nullptr && target.sub->parent != nullptr) {
+            target.x = target.sub->parent->x + target.sub->x;
+            target.y = target.sub->parent->y + target.sub->y;
+
+            if (target.sub->stack_reference != nullptr &&
+                target.sub->stack_reference->mapped)
+                restack_surface(peer, target, *target.sub->stack_reference,
+                                target.sub->stack_direction > 0);
+
+            report("compositor: subsurface %ux%u at %d,%d\n", width, height, target.x,
+                   target.y);
+        }
+        else {
+            const platform::display_mode mode = state.display->mode();
+
+            const u32 span_x = mode.width > width ? mode.width - width : 1;
+            const u32 span_y = mode.height > height ? mode.height - height : 1;
+
+            target.x = static_cast<i32>((target.z * 32) % span_x);
+            target.y = static_cast<i32>((target.z * 32) % span_y);
+        }
+
+        const bool window = target.sub == nullptr &&
+                            (target.role == nullptr ||
+                             (target.role->toplevel_id != 0 && !target.role->popup));
+        if (window)
+            focus_surface(peer, target);
+
+        update_pointer_focus();
+
+        if (state.input != nullptr) {
+            state.input->set_focused(true);
+            deliver_input();
+        }
+    }
+
+    void apply_subsurface_state(client& peer, surface& parent) {
+        for (subsurface& entry : peer.subsurfaces) {
+            if (entry.id == 0 || entry.parent != &parent || entry.child == nullptr)
+                continue;
+
+            if (entry.pending_position) {
+                entry.x                = entry.pending_x;
+                entry.y                = entry.pending_y;
+                entry.pending_position = false;
+
+                if (entry.child->mapped) {
+                    damage_surface(*entry.child);
+
+                    entry.child->x = parent.x + entry.x;
+                    entry.child->y = parent.y + entry.y;
+
+                    damage_surface(*entry.child);
+                }
+            }
+
+            if (entry.pending_stack) {
+                entry.stack_reference = entry.pending_sibling;
+                entry.stack_direction = entry.pending_place;
+                entry.pending_stack   = false;
+
+                if (entry.child->mapped && entry.stack_reference != nullptr &&
+                    entry.stack_reference->mapped)
+                    restack_surface(peer, *entry.child, *entry.stack_reference,
+                                    entry.stack_direction > 0);
+            }
+        }
+    }
+
+    void apply_surface_commit(client& peer, surface& target);
+
+    void apply_deferred_commits(client& peer, surface& parent) {
+        for (subsurface& entry : peer.subsurfaces) {
+            if (entry.id == 0 || entry.parent != &parent || entry.child == nullptr)
+                continue;
+
+            if (entry.child->commit_deferred) {
+                entry.child->commit_deferred = false;
+
+                apply_surface_commit(peer, *entry.child);
+            }
+            else {
+                apply_deferred_commits(peer, *entry.child);
+            }
+        }
+    }
+
+    void update_subsurface_children(client& peer, surface& parent) {
+        for (subsurface& entry : peer.subsurfaces) {
+            if (entry.id == 0 || entry.parent != &parent || entry.child == nullptr)
+                continue;
+
+            surface& child = *entry.child;
+
+            const bool can_map = parent.mapped && child.current != nullptr;
+
+            if (can_map && !child.mapped) {
+                map_surface(peer, child);
+            }
+            else if (!can_map && child.mapped) {
+                damage_surface(child);
+
+                child.mapped = false;
+            }
+
+            if (child.mapped) {
+                const i32 new_x = parent.x + entry.x;
+                const i32 new_y = parent.y + entry.y;
+
+                if (new_x != child.x || new_y != child.y) {
+                    damage_surface(child);
+
+                    child.x = new_x;
+                    child.y = new_y;
+
+                    damage_surface(child);
+                }
+            }
+
+            update_subsurface_children(peer, child);
+        }
+
+        for (xdg_surface& role : peer.xdg_surfaces) {
+            if (role.id == 0 || !role.popup || role.popup_parent != &parent ||
+                role.window == nullptr || role.window->sub != nullptr)
+                continue;
+
+            surface& child = *role.window;
+
+            const bool can_map = parent.mapped && child.current != nullptr;
+
+            if (can_map && !child.mapped) {
+                map_surface(peer, child);
+            }
+            else if (!can_map && child.mapped) {
+                damage_surface(child);
+
+                child.mapped = false;
+            }
+
+            if (child.mapped) {
+                i32 geometry_x = 0;
+                i32 geometry_y = 0;
+
+                if (parent.role != nullptr) {
+                    geometry_x = parent.role->window_x;
+                    geometry_y = parent.role->window_y;
+                }
+
+                const i32 new_x = parent.x + geometry_x + role.popup_x;
+                const i32 new_y = parent.y + geometry_y + role.popup_y;
+
+                if (new_x != child.x || new_y != child.y) {
+                    damage_surface(child);
+
+                    child.x = new_x;
+                    child.y = new_y;
+
+                    damage_surface(child);
+                }
+            }
+
+            update_subsurface_children(peer, child);
+        }
+    }
+
     void commit_surface(client& peer, surface& target) {
         // An xdg surface is not allowed to show anything before the client
         // acknowledged its configure.
         if (target.role != nullptr && !target.role->configured)
             return;
+
+        if (target.role != nullptr && target.role->pending_window_geometry) {
+            target.role->window_x                = target.role->pending_window_x;
+            target.role->window_y                = target.role->pending_window_y;
+            target.role->window_width            = target.role->pending_window_width;
+            target.role->window_height           = target.role->pending_window_height;
+            target.role->has_window_geometry     = true;
+            target.role->pending_window_geometry = false;
+
+            damage_surface(target);
+        }
 
         if (target.buffer_transform != target.pending_buffer_transform ||
             target.buffer_scale != target.pending_buffer_scale) {
@@ -798,7 +1372,7 @@ namespace {
             target.buffer_transform = target.pending_buffer_transform;
             target.buffer_scale     = target.pending_buffer_scale;
 
-            if (target.attached == nullptr)
+            if (target.attached == nullptr && !target.attached_clear)
                 damage_surface(target);
         }
 
@@ -808,8 +1382,26 @@ namespace {
             if (target.current != nullptr && target.current != target.attached)
                 send_buffer_release(peer, target.current->id);
 
-            target.current  = target.attached;
-            target.attached = nullptr;
+            target.current        = target.attached;
+            target.attached       = nullptr;
+            target.attached_clear = false;
+        }
+        else if (target.attached_clear) {
+            target.attached_clear = false;
+
+            if (target.current != nullptr) {
+                damage_surface(target);
+
+                if (target.mapped) {
+                    target.mapped = false;
+
+                    update_pointer_focus();
+                }
+
+                send_buffer_release(peer, target.current->id);
+
+                target.current = nullptr;
+            }
         }
 
         // Cursor surfaces are drawn by compose(), not mapped as windows.
@@ -822,48 +1414,25 @@ namespace {
         if (target.current == nullptr)
             return;
 
-        if (!target.mapped) {
-            target.mapped = true;
-            target.z      = state.next_z++;
+        if (target.mapped && !surface_can_map(target)) {
+            damage_surface(target);
 
-            if (target.role != nullptr && target.role->popup) {
-                target.x = target.role->popup_x;
-                target.y = target.role->popup_y;
-            }
-            else if (target.sub != nullptr && target.sub->parent != nullptr) {
-                target.x = target.sub->parent->x + static_cast<u32>(target.sub->x);
-                target.y = target.sub->parent->y + static_cast<u32>(target.sub->y);
-            }
-            else {
-                const platform::display_mode mode = state.display->mode();
-
-                u32 width  = 0;
-                u32 height = 0;
-
-                surface_extent(target, width, height);
-
-                const u32 span_x = mode.width > width ? mode.width - width : 1;
-                const u32 span_y = mode.height > height ? mode.height - height : 1;
-
-                target.x = (target.z * 32) % span_x;
-                target.y = (target.z * 32) % span_y;
-            }
-
-            const bool window = target.sub == nullptr &&
-                                (target.role == nullptr ||
-                                 (target.role->toplevel_id != 0 && !target.role->popup));
-            if (window)
-                focus_surface(peer, target);
+            target.mapped = false;
 
             update_pointer_focus();
-
-            if (state.input != nullptr) {
-                state.input->set_focused(true);
-                deliver_input();
-            }
         }
 
+        if (!target.mapped && surface_can_map(target))
+            map_surface(peer, target);
+
         damage_surface(target);
+    }
+
+    void apply_surface_commit(client& peer, surface& target) {
+        commit_surface(peer, target);
+        apply_subsurface_state(peer, target);
+        apply_deferred_commits(peer, target);
+        update_subsurface_children(peer, target);
     }
 
     rect intersect(const rect& left, const rect& right) {
@@ -943,8 +1512,33 @@ namespace {
 
         surface_extent(item, width, height);
 
-        if (width != 0 && height != 0)
-            damage_add(item.x, item.y, width, height);
+        if (width == 0 || height == 0)
+            return;
+
+        const i64 left   = item.x;
+        const i64 top    = item.y;
+        i64       right  = left + static_cast<i64>(width);
+        i64       bottom = top + static_cast<i64>(height);
+
+        if (right <= 0 || bottom <= 0 || left >= state.canvas_width ||
+            top >= state.canvas_height)
+            return;
+
+        i64 clipped_left = left < 0 ? 0 : left;
+        i64 clipped_top  = top < 0 ? 0 : top;
+
+        if (right > state.canvas_width)
+            right = state.canvas_width;
+
+        if (bottom > state.canvas_height)
+            bottom = state.canvas_height;
+
+        if (right <= clipped_left || bottom <= clipped_top)
+            return;
+
+        damage_add(static_cast<u32>(clipped_left), static_cast<u32>(clipped_top),
+                   static_cast<u32>(right - clipped_left),
+                   static_cast<u32>(bottom - clipped_top));
     }
 
     void damage_cursor() {
@@ -960,7 +1554,7 @@ namespace {
             damage_add(state.pointer_x, state.pointer_y, width, height);
     }
 
-    void draw_surface(surface& item, u32 x, u32 y, const rect& clip) {
+    void draw_surface(surface& item, i32 x, i32 y, const rect& clip) {
         if (item.current == nullptr)
             return;
 
@@ -971,10 +1565,27 @@ namespace {
 
         surface_extent(item, width, height);
 
-        const rect area = intersect(rect{x, y, width, height}, clip);
+        const i64 left   = x;
+        const i64 top    = y;
+        const i64 right  = left + static_cast<i64>(width);
+        const i64 bottom = top + static_cast<i64>(height);
 
-        if (area.width == 0 || area.height == 0)
+        const i64 clip_left   = clip.x;
+        const i64 clip_top    = clip.y;
+        const i64 clip_right  = clip_left + static_cast<i64>(clip.width);
+        const i64 clip_bottom = clip_top + static_cast<i64>(clip.height);
+
+        const i64 area_left   = left > clip_left ? left : clip_left;
+        const i64 area_top    = top > clip_top ? top : clip_top;
+        const i64 area_right  = right < clip_right ? right : clip_right;
+        const i64 area_bottom = bottom < clip_bottom ? bottom : clip_bottom;
+
+        if (area_right <= area_left || area_bottom <= area_top)
             return;
+
+        const rect area{static_cast<u32>(area_left), static_cast<u32>(area_top),
+                        static_cast<u32>(area_right - area_left),
+                        static_cast<u32>(area_bottom - area_top)};
 
         const u8* source_pixels = buffer_pixels(source);
         if (source_pixels == nullptr)
@@ -992,16 +1603,16 @@ namespace {
 
         for (u32 row = 0; row < area.height; ++row) {
             const u32 destination_y = area.y + row;
-            const u32 local_y       = destination_y - y;
-            u32       ty            = local_y * scale;
+            const i64 local_y = static_cast<i64>(destination_y) - static_cast<i64>(y);
+            u32       ty      = static_cast<u32>(local_y) * scale;
 
             if (ty >= scaled_height)
                 ty = scaled_height - 1;
 
             for (u32 column = 0; column < area.width; ++column) {
                 const u32 destination_x = area.x + column;
-                const u32 local_x       = destination_x - x;
-                u32       tx            = local_x * scale;
+                const i64 local_x = static_cast<i64>(destination_x) - static_cast<i64>(x);
+                u32       tx      = static_cast<u32>(local_x) * scale;
 
                 if (tx >= scaled_width)
                     tx = scaled_width - 1;
@@ -1162,7 +1773,8 @@ namespace {
             }
 
             if (state.cursor != nullptr)
-                draw_surface(*state.cursor, state.pointer_x, state.pointer_y, area);
+                draw_surface(*state.cursor, static_cast<i32>(state.pointer_x),
+                             static_cast<i32>(state.pointer_y), area);
         }
 
         platform::frame_view frame{reinterpret_cast<const u8*>(state.canvas),
@@ -1205,6 +1817,55 @@ namespace {
         return nullptr;
     }
 
+    void refresh_attached_positions(client& peer, surface& parent) {
+        for (subsurface& entry : peer.subsurfaces) {
+            if (entry.id == 0 || entry.parent != &parent || entry.child == nullptr)
+                continue;
+
+            entry.child->x = parent.x + entry.x;
+            entry.child->y = parent.y + entry.y;
+
+            refresh_attached_positions(peer, *entry.child);
+        }
+
+        for (xdg_surface& role : peer.xdg_surfaces) {
+            if (role.id == 0 || !role.popup || role.popup_parent != &parent ||
+                role.window == nullptr)
+                continue;
+
+            i32 geometry_x = 0;
+            i32 geometry_y = 0;
+
+            if (parent.role != nullptr) {
+                geometry_x = parent.role->window_x;
+                geometry_y = parent.role->window_y;
+            }
+
+            role.window->x = parent.x + geometry_x + role.popup_x;
+            role.window->y = parent.y + geometry_y + role.popup_y;
+
+            refresh_attached_positions(peer, *role.window);
+        }
+    }
+
+    void dismiss_popup(client& peer, xdg_surface& role) {
+        if (role.popup_id != 0)
+            send_popup_done(peer, role.popup_id);
+
+        if (role.window != nullptr && role.window->mapped) {
+            damage_surface(*role.window);
+
+            role.window->mapped = false;
+        }
+
+        if (state.popup_grab == &role) {
+            state.popup_grab       = nullptr;
+            state.popup_grab_owner = nullptr;
+        }
+
+        update_pointer_focus();
+    }
+
     void deliver_input() {
         if (state.input == nullptr)
             return;
@@ -1214,6 +1875,10 @@ namespace {
         while (state.input->next(event)) {
             if (event.kind == platform::input_kind::key) {
                 state.key_modifiers = event.key.modifiers;
+
+                if (state.popup_grab != nullptr && state.popup_grab_owner != nullptr &&
+                    event.key.pressed && event.key.key == 48)
+                    dismiss_popup(*state.popup_grab_owner, *state.popup_grab);
 
                 if (state.focused != nullptr) {
                     for (keyboard& entry : state.focused->keyboards) {
@@ -1248,10 +1913,16 @@ namespace {
                     const long new_x = static_cast<long>(state.pointer_x) - state.grab_dx;
                     const long new_y = static_cast<long>(state.pointer_y) - state.grab_dy;
 
-                    state.grabbed->x = static_cast<u32>(new_x < 0 ? 0 : new_x);
-                    state.grabbed->y = static_cast<u32>(new_y < 0 ? 0 : new_y);
+                    state.grabbed->x = static_cast<i32>(new_x < 0 ? 0 : new_x);
+                    state.grabbed->y = static_cast<i32>(new_y < 0 ? 0 : new_y);
 
-                    report("compositor: moved to %u,%u\n", state.grabbed->x,
+                    client* move_owner = owner_of_surface(state.grabbed);
+                    if (move_owner != nullptr)
+                        refresh_attached_positions(*move_owner, *state.grabbed);
+
+                    damage_add(0, 0, state.canvas_width, state.canvas_height);
+
+                    report("compositor: moved to %d,%d\n", state.grabbed->x,
                            state.grabbed->y);
                 }
                 else {
@@ -1287,19 +1958,23 @@ namespace {
                     if (height < 16)
                         height = 16;
 
-                    state.grabbed->x              = static_cast<u32>(x < 0 ? 0 : x);
-                    state.grabbed->y              = static_cast<u32>(y < 0 ? 0 : y);
+                    state.grabbed->x              = static_cast<i32>(x < 0 ? 0 : x);
+                    state.grabbed->y              = static_cast<i32>(y < 0 ? 0 : y);
                     state.grabbed->visible_width  = static_cast<u32>(width);
                     state.grabbed->visible_height = static_cast<u32>(height);
 
                     if (state.grabbed->role != nullptr &&
                         state.grabbed->role->toplevel_id != 0) {
                         client* owner = owner_of_surface(state.grabbed);
-                        if (owner != nullptr)
+                        if (owner != nullptr) {
                             send_xdg_configure(*owner, *state.grabbed->role,
                                                static_cast<i32>(width),
                                                static_cast<i32>(height));
+                            refresh_attached_positions(*owner, *state.grabbed);
+                        }
                     }
+
+                    damage_add(0, 0, state.canvas_width, state.canvas_height);
 
                     report("compositor: resized to %ldx%ld\n", width, height);
                 }
@@ -1325,7 +2000,27 @@ namespace {
                 surface* hit =
                     top_surface_at(state.pointer_x, state.pointer_y, &hit_owner);
 
-                if (hit != nullptr)
+                bool outside_popup = hit == nullptr;
+
+                if (state.popup_grab != nullptr && state.popup_grab_owner != nullptr) {
+                    xdg_surface* grabbed = state.popup_grab;
+
+                    for (surface* item = hit; item != nullptr;) {
+                        if (item == grabbed->window) {
+                            outside_popup = false;
+
+                            break;
+                        }
+
+                        outside_popup = true;
+                        item = item->sub != nullptr ? item->sub->parent : nullptr;
+                    }
+
+                    if (outside_popup)
+                        dismiss_popup(*state.popup_grab_owner, *grabbed);
+                }
+
+                if (hit != nullptr && !outside_popup)
                     focus_surface(*hit_owner, *hit);
             }
 
@@ -1787,6 +2482,35 @@ namespace {
                 callback = 0;
             }
 
+            for (subsurface& sub : peer.subsurfaces) {
+                if (sub.id != 0 && sub.child == &target)
+                    sub.child = nullptr;
+
+                if (sub.id != 0 && sub.parent == &target) {
+                    if (sub.child != nullptr) {
+                        damage_surface(*sub.child);
+
+                        sub.child->mapped = false;
+                        sub.child->sub    = nullptr;
+                    }
+
+                    sub.parent = nullptr;
+                }
+            }
+
+            for (xdg_surface& role : peer.xdg_surfaces) {
+                if (role.id == 0 || !role.popup || role.popup_parent != &target)
+                    continue;
+
+                if (role.window != nullptr && role.window->mapped) {
+                    damage_surface(*role.window);
+
+                    role.window->mapped = false;
+                }
+
+                role.popup_parent = nullptr;
+            }
+
             if (state.cursor == &target)
                 state.cursor = nullptr;
 
@@ -1810,15 +2534,18 @@ namespace {
             arguments.get_i32();
 
             if (buffer_id == 0) {
-                target.attached = nullptr;
+                target.attached       = nullptr;
+                target.attached_clear = true;
 
                 return;
             }
 
             object* entry = find_object(peer, buffer_id);
 
-            if (entry != nullptr && entry->type == object_buffer)
-                target.attached = static_cast<buffer*>(entry->data);
+            if (entry != nullptr && entry->type == object_buffer) {
+                target.attached       = static_cast<buffer*>(entry->data);
+                target.attached_clear = false;
+            }
 
             return;
         }
@@ -1868,7 +2595,15 @@ namespace {
         if (opcode != 6)
             return;
 
-        commit_surface(peer, target);
+        if (target.sub != nullptr && surface_effectively_synchronized(target)) {
+            target.commit_deferred = true;
+
+            return;
+        }
+
+        target.commit_deferred = false;
+
+        apply_surface_commit(peer, target);
     }
 
     void handle_seat(client& peer, u32 opcode, wl::reader& arguments, object& entry) {
@@ -2050,6 +2785,11 @@ namespace {
         xdg_surface& target = *static_cast<xdg_surface*>(entry.data);
 
         if (opcode == 0) {
+            if (state.popup_grab == &target) {
+                state.popup_grab       = nullptr;
+                state.popup_grab_owner = nullptr;
+            }
+
             destroy_object(peer, entry.id);
 
             if (target.window != nullptr)
@@ -2092,15 +2832,28 @@ namespace {
 
             xdg_surface& parent = *static_cast<xdg_surface*>(parent_entry->data);
 
-            if (parent.window == nullptr)
+            if (parent.window == nullptr || target.window == nullptr ||
+                target.toplevel_id != 0 || target.popup || target.popup_id != 0)
                 return;
 
-            positioner* place            = nullptr;
-            object*     positioner_entry = find_object(peer, positioner_id);
+            object* positioner_entry = find_object(peer, positioner_id);
 
-            if (positioner_entry != nullptr &&
-                positioner_entry->type == object_positioner)
-                place = static_cast<positioner*>(positioner_entry->data);
+            if (positioner_entry == nullptr ||
+                positioner_entry->type != object_positioner)
+                return;
+
+            const positioner& place = *static_cast<positioner*>(positioner_entry->data);
+
+            if (place.width == 0 || place.height == 0)
+                return;
+
+            const i32 geometry_x = parent.window_x;
+            const i32 geometry_y = parent.window_y;
+
+            const platform::display_mode mode = state.display->mode();
+            const popup_placement        placed =
+                place_popup(place, parent.window->x + geometry_x,
+                            parent.window->y + geometry_y, mode);
 
             for (popup& item : peer.popups) {
                 if (item.id != 0)
@@ -2109,32 +2862,43 @@ namespace {
                 item.id                = id;
                 item.xdg_surface_id    = target.id;
                 item.parent_surface_id = parent.window->id;
-                item.width  = place != nullptr && place->width != 0 ? place->width : 64;
-                item.height = place != nullptr && place->height != 0 ? place->height : 64;
-                item.x      = static_cast<i32>(parent.window->x) +
-                         (place != nullptr ? place->offset_x : 0) + 16;
-                item.y = static_cast<i32>(parent.window->y) +
-                         (place != nullptr ? place->offset_y : 0) + 16;
+                item.x                 = placed.x;
+                item.y                 = placed.y;
+                item.width             = placed.width;
+                item.height            = placed.height;
+                item.grabbed           = false;
 
-                target.popup_id = id;
-                target.popup    = true;
-                target.popup_x  = static_cast<u32>(item.x);
-                target.popup_y  = static_cast<u32>(item.y);
+                target.popup_id     = id;
+                target.popup        = true;
+                target.popup_parent = parent.window;
+                target.popup_x      = placed.x;
+                target.popup_y      = placed.y;
+                target.popup_width  = placed.width;
+                target.popup_height = placed.height;
 
-                (void) create_object(peer, id, object_popup, &item);
+                if (create_object(peer, id, object_popup, &item) == nullptr)
+                    return;
 
-                wl::writer configure;
-
-                configure.begin(id, 0);
-                configure.put_i32(item.x);
-                configure.put_i32(item.y);
-                configure.put_i32(static_cast<i32>(item.width));
-                configure.put_i32(static_cast<i32>(item.height));
-                send_event(peer, configure);
-
-                send_xdg_configure(peer, target, 0, 0);
+                send_popup_configure(peer, target);
 
                 return;
+            }
+
+            return;
+        }
+
+        if (opcode == 3) {
+            const i32 x      = arguments.get_i32();
+            const i32 y      = arguments.get_i32();
+            const i32 width  = arguments.get_i32();
+            const i32 height = arguments.get_i32();
+
+            if (width > 0 && height > 0) {
+                target.pending_window_x        = x;
+                target.pending_window_y        = y;
+                target.pending_window_width    = static_cast<u32>(width);
+                target.pending_window_height   = static_cast<u32>(height);
+                target.pending_window_geometry = true;
             }
 
             return;
@@ -2384,48 +3148,134 @@ namespace {
                            object& entry) {
         positioner& target = *static_cast<positioner*>(entry.data);
 
-        if (opcode == 0) {
-            target.width  = arguments.get_u32();
-            target.height = arguments.get_u32();
+        switch (opcode) {
+        case 0:
+            destroy_object(peer, entry.id);
+
+            target = positioner{};
+
+            return;
+        case 1: {
+            const i32 width  = arguments.get_i32();
+            const i32 height = arguments.get_i32();
+
+            if (width > 0 && height > 0) {
+                target.width  = static_cast<u32>(width);
+                target.height = static_cast<u32>(height);
+            }
 
             return;
         }
+        case 2: {
+            const i32 x      = arguments.get_i32();
+            const i32 y      = arguments.get_i32();
+            const i32 width  = arguments.get_i32();
+            const i32 height = arguments.get_i32();
 
-        if (opcode == 5) {
+            if (width >= 0 && height >= 0) {
+                target.anchor_x      = x;
+                target.anchor_y      = y;
+                target.anchor_width  = static_cast<u32>(width);
+                target.anchor_height = static_cast<u32>(height);
+            }
+
+            return;
+        }
+        case 3: {
+            const u32 anchor = arguments.get_u32();
+            if (anchor <= 8)
+                target.anchor = anchor;
+
+            return;
+        }
+        case 4: {
+            const u32 gravity = arguments.get_u32();
+            if (gravity <= 8)
+                target.gravity = gravity;
+
+            return;
+        }
+        case 5:
+            target.constraint_adjustment = arguments.get_u32();
+
+            return;
+        case 6:
             target.offset_x = arguments.get_i32();
             target.offset_y = arguments.get_i32();
 
             return;
-        }
+        case 7:
+            return;
+        case 8:
+            arguments.get_i32();
+            arguments.get_i32();
 
-        if (opcode == 9) {
-            destroy_object(peer, entry.id);
+            return;
+        case 9:
+            arguments.get_u32();
 
-            target = positioner{};
+            return;
+        default:
+            return;
         }
     }
 
-    void handle_popup(client& peer, u32 opcode, object& entry) {
+    void handle_popup(client& peer, u32 opcode, wl::reader& arguments, object& entry) {
         popup& target = *static_cast<popup*>(entry.data);
 
-        if (opcode != 0)
+        if (opcode == 0) {
+            object* xdg_entry = find_object(peer, target.xdg_surface_id);
+
+            if (xdg_entry != nullptr && xdg_entry->type == object_xdg_surface) {
+                xdg_surface& xdg = *static_cast<xdg_surface*>(xdg_entry->data);
+
+                if (state.popup_grab == &xdg) {
+                    state.popup_grab       = nullptr;
+                    state.popup_grab_owner = nullptr;
+                }
+
+                xdg.popup_id     = 0;
+                xdg.popup        = false;
+                xdg.popup_parent = nullptr;
+
+                if (xdg.window != nullptr) {
+                    if (xdg.window->mapped) {
+                        damage_surface(*xdg.window);
+
+                        xdg.window->mapped = false;
+
+                        update_pointer_focus();
+                    }
+                }
+            }
+
+            destroy_object(peer, entry.id);
+
+            target = popup{};
+
             return;
-
-        object* xdg_entry = find_object(peer, target.xdg_surface_id);
-
-        if (xdg_entry != nullptr && xdg_entry->type == object_xdg_surface) {
-            xdg_surface& xdg = *static_cast<xdg_surface*>(xdg_entry->data);
-
-            xdg.popup_id = 0;
-            xdg.popup    = false;
-
-            if (xdg.window != nullptr)
-                damage_surface(*xdg.window);
         }
 
-        destroy_object(peer, entry.id);
+        if (opcode == 1) {
+            arguments.get_u32();
+            arguments.get_u32();
 
-        target = popup{};
+            object* xdg_entry = find_object(peer, target.xdg_surface_id);
+
+            if (xdg_entry != nullptr && xdg_entry->type == object_xdg_surface &&
+                !target.grabbed) {
+                target.grabbed         = true;
+                state.popup_grab       = static_cast<xdg_surface*>(xdg_entry->data);
+                state.popup_grab_owner = &peer;
+            }
+
+            return;
+        }
+
+        if (opcode == 2) {
+            arguments.get_u32();
+            arguments.get_u32();
+        }
     }
 
     void handle_subcompositor(client& peer, u32 opcode, wl::reader& arguments) {
@@ -2443,14 +3293,28 @@ namespace {
             child_entry->type != object_surface || parent_entry->type != object_surface)
             return;
 
+        surface* child  = static_cast<surface*>(child_entry->data);
+        surface* parent = static_cast<surface*>(parent_entry->data);
+
+        if (child == parent || child->sub != nullptr || child->role != nullptr)
+            return;
+
+        for (surface* ancestor = parent; ancestor != nullptr;
+             ancestor = ancestor->sub != nullptr ? ancestor->sub->parent : nullptr) {
+            if (ancestor == child)
+                return;
+        }
+
         for (subsurface& item : peer.subsurfaces) {
             if (item.id != 0)
                 continue;
 
-            item.id         = id;
-            item.child      = static_cast<surface*>(child_entry->data);
-            item.parent     = static_cast<surface*>(parent_entry->data);
-            item.child->sub = &item;
+            item              = subsurface{};
+            item.id           = id;
+            item.child        = child;
+            item.parent       = parent;
+            item.synchronized = true;
+            child->sub        = &item;
 
             (void) create_object(peer, id, object_subsurface, &item);
 
@@ -2463,34 +3327,64 @@ namespace {
         subsurface& target = *static_cast<subsurface*>(entry.data);
 
         if (opcode == 0) {
-            const i32 x = arguments.get_i32();
-            const i32 y = arguments.get_i32();
+            if (target.child != nullptr) {
+                damage_surface(*target.child);
 
-            damage_surface(*target.child);
+                target.child->sub             = nullptr;
+                target.child->mapped          = false;
+                target.child->commit_deferred = false;
 
-            target.x = x;
-            target.y = y;
-
-            if (target.child->mapped && target.parent != nullptr) {
-                target.child->x = target.parent->x + static_cast<u32>(x);
-                target.child->y = target.parent->y + static_cast<u32>(y);
+                update_pointer_focus();
             }
 
-            damage_surface(*target.child);
+            destroy_object(peer, entry.id);
+
+            target = subsurface{};
 
             return;
         }
 
-        if (opcode != 5)
+        if (opcode == 1) {
+            target.pending_x        = arguments.get_i32();
+            target.pending_y        = arguments.get_i32();
+            target.pending_position = true;
+
             return;
+        }
 
-        damage_surface(*target.child);
+        if (opcode == 2 || opcode == 3) {
+            const u32 sibling_id = arguments.get_u32();
 
-        target.child->sub = nullptr;
+            object* sibling_entry = find_object(peer, sibling_id);
 
-        destroy_object(peer, entry.id);
+            if (sibling_entry == nullptr || sibling_entry->type != object_surface)
+                return;
 
-        target = subsurface{};
+            surface* sibling = static_cast<surface*>(sibling_entry->data);
+            surface* parent  = target.parent;
+
+            if (parent == nullptr || sibling == target.child)
+                return;
+
+            if (sibling != parent &&
+                (sibling->sub == nullptr || sibling->sub->parent != parent))
+                return;
+
+            target.pending_sibling = sibling;
+            target.pending_place   = opcode == 2 ? 1 : -1;
+            target.pending_stack   = true;
+
+            return;
+        }
+
+        if (opcode == 4) {
+            target.synchronized = true;
+
+            return;
+        }
+
+        if (opcode == 5)
+            target.synchronized = false;
     }
 
     void handle_message(client& peer, const wl::message_header& header, const u8* payload,
@@ -2585,7 +3479,7 @@ namespace {
             handle_positioner(peer, header.opcode, arguments, *entry);
             break;
         case object_popup:
-            handle_popup(peer, header.opcode, *entry);
+            handle_popup(peer, header.opcode, arguments, *entry);
             break;
         case object_xdg_base:
             handle_xdg_base(peer, header.opcode, arguments, *entry);
@@ -2611,6 +3505,11 @@ namespace {
 
             if (state.input != nullptr)
                 state.input->set_focused(false);
+        }
+
+        if (state.popup_grab_owner == &peer) {
+            state.popup_grab       = nullptr;
+            state.popup_grab_owner = nullptr;
         }
 
         for (surface& item : peer.surfaces) {

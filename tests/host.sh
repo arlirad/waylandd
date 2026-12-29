@@ -47,7 +47,11 @@ done
 
 wait "$pid"
 
+grep -q "POPUP_OK" "$build/client.log"
+grep -q "SUBSURFACE_OK" "$build/client.log"
 grep -q "CLIENT_OK" "$build/client.log"
+grep -q "compositor: popup 32x32 at 30,29" "$build/compositor.log"
+grep -q "compositor: subsurface 32x32 at 4,4" "$build/compositor.log"
 grep -q "compositor: presented" "$build/compositor.log"
 grep -q "render_test: PASS" "$build/render.log"
 

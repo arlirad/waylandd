@@ -19,8 +19,12 @@ The server core implements:
 - `wl_buffer` (`destroy`, `release`)
 - `wl_seat` (keyboard and pointer capabilities), `wl_keyboard` (keymap, enter,
   key), `wl_pointer` (enter, leave, motion, button, axis)
-- `xdg_wm_base`, `xdg_surface` (configure/ack), `xdg_toplevel` (configure with
-  resize dimensions, maximized/fullscreen states, move, resize, map)
+- `xdg_wm_base`, `xdg_surface` (configure/ack, window geometry),
+  `xdg_toplevel` (configure with resize dimensions, maximized/fullscreen states,
+  move, resize, map), `xdg_positioner` and `xdg_popup` (anchored placement,
+  constraint adjustment, grabs, dismiss)
+- `wl_subcompositor`, `wl_subsurface` (synchronized/desynchronized commits,
+  double-buffered position and sibling stacking)
 - `wp_fifo_manager_v1` (`wp_fifo_v1`) and `wp_commit_timing_manager_v1`
   (`wp_commit_timer_v1`) for explicit FIFO pacing without frame callbacks
 
@@ -36,8 +40,7 @@ lifetime, so the kernel console is suspended while it runs.
 Keyboard input comes from Astia's `/dev/input0` when it exists; the
 `--inject-key` smoke hook keeps the QEMU test deterministic.
 
-Not implemented yet: touch input, popups, subsurfaces, dmabuf export, and
-multiple outputs.
+Not implemented yet: touch input, dmabuf export, and multiple outputs.
 
 ## Layout
 
@@ -70,8 +73,9 @@ It is freestanding C++ (no C++ standard library); libc supplies the C runtime.
 
 `tests/run.sh` cross-builds both programs, packs them into a boot initrd with a
 small init, boots the result through GRUB in QEMU (so the kernel gets a linear
-framebuffer), and checks that the client committed an SHM rectangle and both
-processes exited cleanly.
+framebuffer), and checks that the client committed an SHM rectangle, mapped an
+anchored xdg popup and a synchronized subsurface, and both processes exited
+cleanly.
 
 When the kernel carries the combined `ps2` module, the harness also injects
 mouse motion and a button through QMP and the client requires the pointer
