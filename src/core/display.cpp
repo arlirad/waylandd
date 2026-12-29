@@ -9,6 +9,7 @@
 #include "core/display.hpp"
 
 #include "core/keymap.hpp"
+#include "core/render.hpp"
 #include "core/wire.hpp"
 #include "platform/input.hpp"
 #include "platform/output.hpp"
@@ -66,6 +67,7 @@ namespace {
     constexpr u32 object_dmabuf_params   = 21;
     constexpr u32 object_tearing_manager = 22;
     constexpr u32 object_tearing         = 23;
+    constexpr u32 object_output          = 24;
 
     constexpr u32 global_compositor    = 1;
     constexpr u32 global_shm           = 2;
@@ -74,12 +76,13 @@ namespace {
     constexpr u32 global_subcompositor = 5;
     constexpr u32 global_dmabuf        = 6;
     constexpr u32 global_tearing       = 7;
+    constexpr u32 global_output        = 8;
 
     constexpr u32 seat_pointer_capability  = 1;
     constexpr u32 seat_keyboard_capability = 2;
 
     constexpr u32 format_xrgb8888 = 1;
-    constexpr u32 format_argb8888 = 2;
+    constexpr u32 format_argb8888 = 0;
 
     constexpr u32 drm_format_xrgb8888 = 0x34325258u;
     constexpr u32 drm_format_argb8888 = 0x34325241u;
@@ -140,6 +143,10 @@ namespace {
         buffer*      attached;
         buffer*      current;
         u32          frame_callbacks[max_frame_callbacks];
+        u32          buffer_transform         = 0;
+        u32          pending_buffer_transform = 0;
+        u32          buffer_scale             = 1;
+        u32          pending_buffer_scale     = 1;
         u32          visible_width;
         u32          visible_height;
         xdg_surface* role;
@@ -262,6 +269,7 @@ namespace {
         u32      canvas_pitch;
         u32      next_z;
         bool     dirty;
+        bool     direct_active;
         bool     present_pending;
         rect     damage[max_damage];
         u32      damage_count;
@@ -607,11 +615,55 @@ namespace {
         }
     }
 
+    void send_output_info(client& peer, u32 id) {
+        const platform::display_mode mode = state.display->mode();
+
+        wl::writer geometry;
+
+        geometry.begin(id, 0);
+        geometry.put_i32(0);
+        geometry.put_i32(0);
+        geometry.put_i32(0);
+        geometry.put_i32(0);
+        geometry.put_i32(0); // unknown subpixel
+        geometry.put_string("Astia");
+        geometry.put_string("waylandd");
+        geometry.put_i32(0); // normal transform
+        send_event(peer, geometry);
+
+        wl::writer output_mode;
+
+        output_mode.begin(id, 1);
+        output_mode.put_u32(3); // current | preferred
+        output_mode.put_i32(static_cast<i32>(mode.width));
+        output_mode.put_i32(static_cast<i32>(mode.height));
+        output_mode.put_i32(60000);
+        send_event(peer, output_mode);
+    }
+
     const u8* buffer_pixels(const buffer& source) {
         const u8* mapping = static_cast<const u8*>(
             source.owner != nullptr ? source.owner->mapping : source.mapping);
 
         return mapping == nullptr ? nullptr : mapping + source.offset;
+    }
+
+    void surface_extent(const surface& item, u32& width, u32& height) {
+        if (item.current == nullptr) {
+            width  = 0;
+            height = 0;
+
+            return;
+        }
+
+        const buffer& source = *item.current;
+
+        const ::core::render::extent extent = ::core::render::surface_extent(
+            source.width, source.height, item.buffer_transform, item.buffer_scale,
+            item.visible_width, item.visible_height);
+
+        width  = extent.width;
+        height = extent.height;
     }
 
     platform::frame_view view_of(const buffer& source) {
@@ -633,8 +685,13 @@ namespace {
                     if (!item.mapped || item.z != z - 1 || item.current == nullptr)
                         continue;
 
-                    if (x >= item.x && x < item.x + item.current->width && y >= item.y &&
-                        y < item.y + item.current->height) {
+                    u32 width  = 0;
+                    u32 height = 0;
+
+                    surface_extent(item, width, height);
+
+                    if (x >= item.x && x < item.x + width && y >= item.y &&
+                        y < item.y + height) {
                         *owner = &peer;
 
                         return &item;
@@ -706,6 +763,17 @@ namespace {
         if (target.role != nullptr && !target.role->configured)
             return;
 
+        if (target.buffer_transform != target.pending_buffer_transform ||
+            target.buffer_scale != target.pending_buffer_scale) {
+            damage_surface(target);
+
+            target.buffer_transform = target.pending_buffer_transform;
+            target.buffer_scale     = target.pending_buffer_scale;
+
+            if (target.attached == nullptr)
+                damage_surface(target);
+        }
+
         if (target.attached != nullptr) {
             damage_surface(target);
 
@@ -741,12 +809,13 @@ namespace {
             else {
                 const platform::display_mode mode = state.display->mode();
 
-                const u32 span_x = mode.width > target.current->width
-                                       ? mode.width - target.current->width
-                                       : 1;
-                const u32 span_y = mode.height > target.current->height
-                                       ? mode.height - target.current->height
-                                       : 1;
+                u32 width  = 0;
+                u32 height = 0;
+
+                surface_extent(target, width, height);
+
+                const u32 span_x = mode.width > width ? mode.width - width : 1;
+                const u32 span_y = mode.height > height ? mode.height - height : 1;
 
                 target.x = (target.z * 32) % span_x;
                 target.y = (target.z * 32) % span_y;
@@ -838,14 +907,29 @@ namespace {
     }
 
     void damage_surface(const surface& item) {
-        if (item.current != nullptr)
-            damage_add(item.x, item.y, item.current->width, item.current->height);
+        if (item.current == nullptr)
+            return;
+
+        u32 width  = 0;
+        u32 height = 0;
+
+        surface_extent(item, width, height);
+
+        if (width != 0 && height != 0)
+            damage_add(item.x, item.y, width, height);
     }
 
     void damage_cursor() {
-        if (state.cursor != nullptr && state.cursor->current != nullptr)
-            damage_add(state.pointer_x, state.pointer_y, state.cursor->current->width,
-                       state.cursor->current->height);
+        if (state.cursor == nullptr || state.cursor->current == nullptr)
+            return;
+
+        u32 width  = 0;
+        u32 height = 0;
+
+        surface_extent(*state.cursor, width, height);
+
+        if (width != 0 && height != 0)
+            damage_add(state.pointer_x, state.pointer_y, width, height);
     }
 
     void draw_surface(surface& item, u32 x, u32 y, const rect& clip) {
@@ -854,12 +938,10 @@ namespace {
 
         const buffer& source = *item.current;
 
-        const u32 width  = item.visible_width != 0 && item.visible_width < source.width
-                               ? item.visible_width
-                               : source.width;
-        const u32 height = item.visible_height != 0 && item.visible_height < source.height
-                               ? item.visible_height
-                               : source.height;
+        u32 width  = 0;
+        u32 height = 0;
+
+        surface_extent(item, width, height);
 
         const rect area = intersect(rect{x, y, width, height}, clip);
 
@@ -870,17 +952,49 @@ namespace {
         if (source_pixels == nullptr)
             return;
 
-        const u8* from = source_pixels + static_cast<usz>(area.y - y) * source.stride +
-                         (area.x - x) * 4;
+        const u32  scale         = item.buffer_scale != 0 ? item.buffer_scale : 1;
+        const bool argb          = ::core::render::is_argb(source.format);
+        const bool swap          = (item.buffer_transform & 1) != 0;
+        const u32  scaled_width  = swap ? source.height : source.width;
+        const u32  scaled_height = swap ? source.width : source.height;
 
         u32* const pixels = state.canvas;
 
         const u32 words = state.canvas_pitch / 4;
 
         for (u32 row = 0; row < area.height; ++row) {
-            memcpy(pixels + static_cast<usz>(area.y + row) * words + area.x,
-                   from + static_cast<usz>(row) * source.stride,
-                   static_cast<usz>(area.width) * 4);
+            const u32 destination_y = area.y + row;
+            const u32 local_y       = destination_y - y;
+            u32       ty            = local_y * scale;
+
+            if (ty >= scaled_height)
+                ty = scaled_height - 1;
+
+            for (u32 column = 0; column < area.width; ++column) {
+                const u32 destination_x = area.x + column;
+                const u32 local_x       = destination_x - x;
+                u32       tx            = local_x * scale;
+
+                if (tx >= scaled_width)
+                    tx = scaled_width - 1;
+
+                u32 sx = 0;
+                u32 sy = 0;
+
+                ::core::render::destination_to_source(tx, ty, source.width, source.height,
+                                                      item.buffer_transform, sx, sy);
+
+                u32 sample = 0;
+
+                memcpy(&sample,
+                       source_pixels + static_cast<usz>(sy) * source.stride + sx * 4,
+                       sizeof sample);
+
+                u32* destination =
+                    pixels + static_cast<usz>(destination_y) * words + destination_x;
+
+                *destination = ::core::render::blend_pixel(*destination, sample, argb);
+            }
         }
     }
 
@@ -902,9 +1016,94 @@ namespace {
         }
     }
 
+    bool direct_scanout_candidate(surface*& out_surface, buffer*& out_buffer) {
+        if (!state.display->supports_dmabuf())
+            return false;
+
+        if (state.cursor != nullptr && state.cursor->current != nullptr)
+            return false;
+
+        surface* found = nullptr;
+
+        for (client& peer : state.clients) {
+            for (surface& item : peer.surfaces) {
+                if (!item.mapped || item.current == nullptr)
+                    continue;
+
+                if (found != nullptr)
+                    return false;
+
+                found = &item;
+            }
+        }
+
+        if (found == nullptr || found->x != 0 || found->y != 0)
+            return false;
+
+        if (found->sub != nullptr ||
+            (found->role != nullptr &&
+             (found->role->popup || found->role->toplevel_id == 0)))
+            return false;
+
+        if (found->buffer_transform != 0 || found->buffer_scale != 1)
+            return false;
+
+        if ((found->visible_width != 0 && found->visible_width != state.canvas_width) ||
+            (found->visible_height != 0 && found->visible_height != state.canvas_height))
+            return false;
+
+        buffer* source = found->current;
+
+        if (source->owner != nullptr || source->fd < 0)
+            return false;
+
+        if (source->width != state.canvas_width ||
+            source->height != state.canvas_height ||
+            source->format != drm_format_xrgb8888)
+            return false;
+
+        out_surface = found;
+        out_buffer  = source;
+
+        return true;
+    }
+
     void compose() {
         if (!state.dirty || state.canvas == nullptr || state.display->busy())
             return;
+
+        surface* direct_surface = nullptr;
+        buffer*  direct_buffer  = nullptr;
+
+        if (direct_scanout_candidate(direct_surface, direct_buffer)) {
+            platform::dmabuf_view view{
+                direct_buffer->fd,     direct_buffer->offset, direct_buffer->width,
+                direct_buffer->height, direct_buffer->stride, direct_buffer->format,
+            };
+
+            if (state.display->present_dmabuf(view)) {
+                report("compositor: direct scanout %ux%u\n", direct_buffer->width,
+                       direct_buffer->height);
+
+                state.direct_active = true;
+                state.dirty         = false;
+                state.damage_count  = 0;
+
+                if (state.display->busy())
+                    state.present_pending = true;
+                else
+                    deliver_callbacks();
+
+                return;
+            }
+        }
+
+        if (state.direct_active) {
+            state.direct_active = false;
+            state.damage_count  = 0;
+
+            damage_add(0, 0, state.canvas_width, state.canvas_height);
+        }
 
         if (state.damage_count == 0)
             damage_add(0, 0, state.canvas_width, state.canvas_height);
@@ -1158,6 +1357,7 @@ namespace {
                 send_global(peer, id, global_subcompositor, "wl_subcompositor", 1);
                 send_global(peer, id, global_dmabuf, "zwp_linux_dmabuf_v1", 3);
                 send_global(peer, id, global_tearing, "wp_tearing_control_manager_v1", 1);
+                send_global(peer, id, global_output, "wl_output", 1);
             }
         }
     }
@@ -1218,6 +1418,10 @@ namespace {
                  strcmp(interface, "wp_tearing_control_manager_v1") == 0) {
             create_object(peer, id, object_tearing_manager, nullptr);
         }
+        else if (name == global_output && strcmp(interface, "wl_output") == 0) {
+            if (create_object(peer, id, object_output, nullptr) != nullptr)
+                send_output_info(peer, id);
+        }
     }
 
     void handle_compositor(client& peer, u32 opcode, wl::reader& arguments,
@@ -1236,6 +1440,7 @@ namespace {
                     continue;
 
                 if (create_object(peer, id, object_surface, &entry)) {
+                    entry      = surface{};
                     entry.id   = id;
                     entry.used = true;
 
@@ -1596,6 +1801,32 @@ namespace {
             return;
         }
 
+        if (opcode == 7) {
+            const i32 transform = arguments.get_i32();
+
+            if (transform >= 0 && transform <= 7)
+                target.pending_buffer_transform = static_cast<u32>(transform);
+
+            return;
+        }
+
+        if (opcode == 8) {
+            const i32 scale = arguments.get_i32();
+            if (scale > 0)
+                target.pending_buffer_scale = static_cast<u32>(scale);
+
+            return;
+        }
+
+        if (opcode == 9) {
+            arguments.get_i32();
+            arguments.get_i32();
+            arguments.get_i32();
+            arguments.get_i32();
+
+            return;
+        }
+
         if (opcode != 6)
             return;
 
@@ -1903,15 +2134,16 @@ namespace {
         if (window == nullptr || window->current == nullptr)
             return;
 
-        state.grabbed             = window;
-        state.resizing            = opcode == 6;
-        state.resize_edges        = opcode == 6 ? arguments.get_u32() : 0;
-        state.grab_dx             = static_cast<i32>(state.pointer_x - window->x);
-        state.grab_dy             = static_cast<i32>(state.pointer_y - window->y);
-        state.resize_start_width  = window->current->width;
-        state.resize_start_height = window->current->height;
-        state.resize_start_x      = state.pointer_x;
-        state.resize_start_y      = state.pointer_y;
+        state.grabbed      = window;
+        state.resizing     = opcode == 6;
+        state.resize_edges = opcode == 6 ? arguments.get_u32() : 0;
+        state.grab_dx      = static_cast<i32>(state.pointer_x - window->x);
+        state.grab_dy      = static_cast<i32>(state.pointer_y - window->y);
+
+        surface_extent(*window, state.resize_start_width, state.resize_start_height);
+
+        state.resize_start_x = state.pointer_x;
+        state.resize_start_y = state.pointer_y;
     }
 
     void handle_tearing_manager(client& peer, u32 opcode, wl::reader& arguments,
@@ -2112,6 +2344,11 @@ namespace {
         case object_tearing:
             handle_tearing(peer, header.opcode, arguments, *entry);
             break;
+        case object_output:
+            if (header.opcode == 0)
+                destroy_object(peer, header.object);
+
+            break;
         case object_seat:
             handle_seat(peer, header.opcode, arguments, *entry);
             break;
@@ -2273,7 +2510,7 @@ namespace {
 
     int serve(const char* socket_path, platform::output& display,
               platform::input_source& input) {
-        memset(&state, 0, sizeof state);
+        state = server_state{};
 
         state.display = &display;
         state.input   = &input;

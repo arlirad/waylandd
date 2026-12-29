@@ -10,7 +10,9 @@ The server core implements:
 - `wl_registry` (`bind`)
 - `wl_callback`
 - `wl_compositor` (`create_surface`, `create_region`)
-- `wl_surface` (`attach`, `damage`, `frame`, `commit`, `destroy`)
+- `wl_surface` (`attach`, `damage`, `damage_buffer`, `frame`, `commit`,
+  `set_buffer_transform`, `set_buffer_scale`, `destroy`)
+- `wl_output` (geometry, current mode)
 - `wl_shm` (`create_pool`), `wl_shm_pool` (`create_buffer`, `destroy`)
 - `zwp_linux_dmabuf_v1` (v3, linear XRGB8888/ARGB8888 dmabuf import)
 - `wp_tearing_control_manager_v1` (immediate/async presentation hints)
@@ -20,16 +22,20 @@ The server core implements:
 - `xdg_wm_base`, `xdg_surface` (configure/ack), `xdg_toplevel` (configure with
   resize dimensions, move, resize, map)
 
-Surfaces are presented by copying shared-memory pixels into a `/dev/gfx`
-scanout buffer and flipping it at vertical blank. The compositor takes display
-master ownership for its lifetime, so the kernel console is suspended while it
-runs.
+Surfaces are presented through `/dev/gfx`.  A single fullscreen opaque XRGB
+dmabuf is imported by the kernel and flipped directly (`compositor: direct
+scanout`), skipping the compositor canvas; the kernel copies it into the
+scanout when the hardware cannot scan it directly.  Other frames are composed
+on the CPU with premultiplied ARGB blending plus buffer scale and transform
+support, then copied into the `/dev/gfx` scanout buffer and flipped at
+vertical blank.  The compositor takes display master ownership for its
+lifetime, so the kernel console is suspended while it runs.
 
 Keyboard input comes from Astia's `/dev/input0` when it exists; the
 `--inject-key` smoke hook keeps the QEMU test deterministic.
 
-Not implemented yet: pointer/touch input, popups, subsurfaces, buffer
-transforms and scaling, dmabuf export, alpha blending, and multiple outputs.
+Not implemented yet: touch input, popups, subsurfaces, dmabuf export, and
+multiple outputs.
 
 ## Layout
 
@@ -93,6 +99,12 @@ triangle with a swapchain readback, waits for a frame callback, and with the
 PS/2 mouse test input drives an interactive resize that arrives as an
 `xdg_toplevel.configure`, recreates the swapchain and renders the resized
 frame.  The compositor imports the dmabufs through `zwp_linux_dmabuf_v1`.
+
+Set `WAYLAND_DIRECT=1` to exercise the fullscreen direct-scanout path: the
+WSI client reads the `wl_output` mode and creates a 640x480 dmabuf swapchain,
+the compositor imports each frame through `/dev/gfx` and logs
+`compositor: direct scanout 640x480`, and the client still verifies its own
+rendered pixels and frame callbacks across all present modes.
 
 The `wayland` package includes the Astia `wayland-scanner`, and
 `wayland-protocols` ships pre-generated stable protocol headers and private

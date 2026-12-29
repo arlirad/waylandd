@@ -96,7 +96,10 @@ int main() {
     if (client == 0) {
 #if defined(WAYLAND_WSI_CLIENT)
         const char* executable = "/bin/wayland-wsi-client";
-#if defined(WAYLAND_WSI_RESIZE)
+#if defined(WAYLAND_WSI_DIRECT)
+        char* arguments[] = {(char*) "wayland-wsi-client", (char*) socket_path,
+                             (char*) "--fullscreen", NULL};
+#elif defined(WAYLAND_WSI_RESIZE)
         char* arguments[] = {(char*) "wayland-wsi-client", (char*) socket_path,
                              (char*) "--resize-test", NULL};
 #else

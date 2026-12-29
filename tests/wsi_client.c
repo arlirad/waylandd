@@ -34,6 +34,9 @@ struct app {
     struct xdg_toplevel*  xdg_toplevel;
     struct wl_seat*       seat;
     struct wl_pointer*    pointer;
+    struct wl_output*     output;
+    int                   output_width;
+    int                   output_height;
 
     VkInstance         instance;
     VkPhysicalDevice   physical;
@@ -71,6 +74,7 @@ struct app {
     int      configured_height;
     int      pending_width;
     int      pending_height;
+    int      fullscreen;
     int      resize_test;
     int      resizing;
     int      resize_requested;
@@ -151,7 +155,8 @@ static int wait_until(struct app* app, int (*ready)(const struct app*), int time
     return 1;
 }
 
-static const struct wl_seat_listener seat_listener;
+static const struct wl_seat_listener   seat_listener;
+static const struct wl_output_listener output_listener;
 
 static void registry_global(void* data, struct wl_registry* registry, uint32_t name,
                             const char* interface, uint32_t version) {
@@ -168,6 +173,11 @@ static void registry_global(void* data, struct wl_registry* registry, uint32_t n
                                      version > 4 ? 4 : version);
 
         wl_seat_add_listener(app->seat, &seat_listener, app);
+    }
+    else if (strcmp(interface, wl_output_interface.name) == 0) {
+        app->output = wl_registry_bind(registry, name, &wl_output_interface, 1);
+
+        wl_output_add_listener(app->output, &output_listener, app);
     }
 }
 
@@ -319,6 +329,41 @@ static void seat_name(void* data, struct wl_seat* seat, const char* name) {
 static const struct wl_seat_listener seat_listener = {
     .capabilities = seat_capabilities,
     .name         = seat_name,
+};
+
+static void output_geometry(void* data, struct wl_output* output, int32_t x, int32_t y,
+                            int32_t physical_width, int32_t physical_height,
+                            int32_t subpixel, const char* make, const char* model,
+                            int32_t transform) {
+    (void) data;
+    (void) output;
+    (void) x;
+    (void) y;
+    (void) physical_width;
+    (void) physical_height;
+    (void) subpixel;
+    (void) make;
+    (void) model;
+    (void) transform;
+}
+
+static void output_mode(void* data, struct wl_output* output, uint32_t flags,
+                        int32_t width, int32_t height, int32_t refresh) {
+    (void) output;
+    (void) flags;
+    (void) refresh;
+
+    struct app* app = data;
+
+    if (width > 0 && height > 0) {
+        app->output_width  = width;
+        app->output_height = height;
+    }
+}
+
+static const struct wl_output_listener output_listener = {
+    .geometry = output_geometry,
+    .mode     = output_mode,
 };
 
 static void frame_callback_done(void* data, struct wl_callback* callback, uint32_t time) {
@@ -1181,6 +1226,12 @@ static int finish_wayland(struct app* app) {
         app->seat = NULL;
     }
 
+    if (app->output != NULL) {
+        wl_output_destroy(app->output);
+
+        app->output = NULL;
+    }
+
     if (app->xdg_toplevel != NULL) {
         xdg_toplevel_destroy(app->xdg_toplevel);
 
@@ -1283,6 +1334,8 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--resize-test") == 0)
             app.resize_test = 1;
+        else if (strcmp(argv[i], "--fullscreen") == 0)
+            app.fullscreen = 1;
         else
             socket = argv[i];
     }
@@ -1322,6 +1375,10 @@ int main(int argc, char** argv) {
     if (app.configured_width > 0 && app.configured_height > 0) {
         app.extent.width  = (uint32_t) app.configured_width;
         app.extent.height = (uint32_t) app.configured_height;
+    }
+    else if (app.fullscreen && app.output_width > 0 && app.output_height > 0) {
+        app.extent.width  = (uint32_t) app.output_width;
+        app.extent.height = (uint32_t) app.output_height;
     }
     else {
         app.extent.width  = DEFAULT_WIDTH;

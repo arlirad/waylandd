@@ -10,7 +10,36 @@
 #include <string.h>
 #include <unistd.h>
 
+#ifndef GFX_IOCTL_IMPORT_DMABUF
+#define GFX_IOCTL_IMPORT_DMABUF 0xC040670Cu
+
+struct gfx_dmabuf_import {
+    int32_t                fd;
+    uint32_t               offset;
+    uint32_t               width;
+    uint32_t               height;
+    uint32_t               stride;
+    uint32_t               format;
+    uint32_t               flags;
+    uint32_t               reserved;
+    struct gfx_buffer_info info;
+};
+#endif
+
 namespace backend {
+    namespace {
+        constexpr uint32_t drm_format_xrgb8888 = 0x34325258u;
+
+        bool gfx_format_for(uint32_t drm_format, uint32_t& gfx_format) {
+            if (drm_format != drm_format_xrgb8888)
+                return false;
+
+            gfx_format = GFX_FORMAT_XRGB8888;
+
+            return true;
+        }
+    } // namespace
+
     gfx_output::~gfx_output() {
         stop();
     }
@@ -110,6 +139,49 @@ namespace backend {
 
             return false;
         }
+
+        _pending = true;
+
+        return true;
+    }
+
+    bool gfx_output::present_dmabuf(const platform::dmabuf_view& view) {
+        if (_fd < 0 || _pending || view.fd < 0 || view.width == 0 || view.height == 0 ||
+            view.stride < view.width * 4)
+            return false;
+
+        uint32_t format = 0;
+
+        if (!gfx_format_for(view.format, format))
+            return false;
+
+        gfx_dmabuf_import imported{};
+
+        imported.fd     = view.fd;
+        imported.offset = view.offset;
+        imported.width  = view.width;
+        imported.height = view.height;
+        imported.stride = view.stride;
+        imported.format = format;
+
+        if (ioctl(_fd, GFX_IOCTL_IMPORT_DMABUF, &imported) < 0)
+            return false;
+
+        gfx_flip flip{};
+
+        flip.buffer.handle = imported.info.handle;
+        flip.flags         = GFX_FLIP_EVENT;
+
+        const int result = ioctl(_fd, GFX_IOCTL_PAGE_FLIP, &flip);
+
+        gfx_handle release{};
+
+        release.handle = imported.info.handle;
+
+        (void) ioctl(_fd, GFX_IOCTL_FREE_BUFFER, &release);
+
+        if (result < 0)
+            return false;
 
         _pending = true;
 
