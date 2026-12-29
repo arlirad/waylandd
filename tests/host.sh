@@ -47,6 +47,8 @@ done
 
 wait "$pid"
 
+grep -q "XDG_V5_OK" "$build/client.log"
+grep -q "POPUP_REPOSITION_OK" "$build/client.log"
 grep -q "POPUP_OK" "$build/client.log"
 grep -q "SUBSURFACE_OK" "$build/client.log"
 grep -q "CLIENT_OK" "$build/client.log"
