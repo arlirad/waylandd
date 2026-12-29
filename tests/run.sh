@@ -247,7 +247,7 @@ if [ "$vulkan" -eq 1 ] && ! grep -qF "VULKAN_FRAME_OK" "$log"; then
 fi
 
 if [ "$wsi" -eq 0 ] && [ "$direct" -eq 0 ]; then
-    for pattern in "POPUP_OK" "SUBSURFACE_OK" \
+    for pattern in "XDG_V5_OK" "POPUP_REPOSITION_OK" "POPUP_OK" "SUBSURFACE_OK" \
         "compositor: popup 32x32 at 30,29" \
         "compositor: subsurface 32x32 at 4,4"; do
         if ! grep -qF "$pattern" "$log"; then

@@ -36,6 +36,7 @@ namespace {
     constexpr u32 max_seats           = 2;
     constexpr u32 max_keyboards       = 4;
     constexpr u32 max_pointers        = 4;
+    constexpr u32 max_xdg_bases       = 4;
     constexpr u32 max_xdg_surfaces    = 8;
     constexpr u32 max_xdg_toplevels   = 8;
     constexpr u32 max_subsurfaces     = 8;
@@ -139,6 +140,27 @@ namespace {
     struct xdg_surface;
     struct subsurface;
 
+    struct xdg_base {
+        u32 id;
+        u32 version;
+    };
+
+    struct positioner {
+        u32  id;
+        u32  width;
+        u32  height;
+        i32  anchor_x;
+        i32  anchor_y;
+        u32  anchor_width;
+        u32  anchor_height;
+        u32  anchor;
+        u32  gravity;
+        u32  constraint_adjustment;
+        i32  offset_x;
+        i32  offset_y;
+        bool reactive;
+    };
+
     struct surface {
         u32          id;
         bool         used;
@@ -163,51 +185,53 @@ namespace {
     };
 
     struct xdg_surface {
-        u32      id;
-        surface* window;
-        u32      toplevel_id;
-        u32      popup_id;
-        bool     popup;
-        surface* popup_parent;
-        i32      popup_x;
-        i32      popup_y;
-        u32      popup_width;
-        u32      popup_height;
-        bool     configured;
-        bool     maximized;
-        bool     fullscreen;
-        u32      restore_width;
-        u32      restore_height;
-        i32      window_x;
-        i32      window_y;
-        u32      window_width;
-        u32      window_height;
-        bool     has_window_geometry;
-        i32      pending_window_x;
-        i32      pending_window_y;
-        u32      pending_window_width;
-        u32      pending_window_height;
-        bool     pending_window_geometry;
+        u32        id;
+        u32        version;
+        surface*   window;
+        u32        toplevel_id;
+        u32        popup_id;
+        bool       popup;
+        surface*   popup_parent;
+        positioner popup_rules;
+        bool       popup_reactive;
+        i32        popup_x;
+        i32        popup_y;
+        u32        popup_width;
+        u32        popup_height;
+        i32        pending_popup_x;
+        i32        pending_popup_y;
+        u32        pending_popup_width;
+        u32        pending_popup_height;
+        bool       pending_popup_geometry;
+        bool       configured;
+        bool       maximized;
+        bool       fullscreen;
+        u32        restore_width;
+        u32        restore_height;
+        i32        window_x;
+        i32        window_y;
+        u32        window_width;
+        u32        window_height;
+        bool       has_window_geometry;
+        i32        pending_window_x;
+        i32        pending_window_y;
+        u32        pending_window_width;
+        u32        pending_window_height;
+        bool       pending_window_geometry;
+        u32        max_width;
+        u32        max_height;
+        u32        min_width;
+        u32        min_height;
+        u32        pending_max_width;
+        u32        pending_max_height;
+        u32        pending_min_width;
+        u32        pending_min_height;
+        bool       pending_size_hints;
     };
 
     struct xdg_toplevel {
         u32 id;
         u32 xdg_surface_id;
-    };
-
-    struct positioner {
-        u32 id;
-        u32 width;
-        u32 height;
-        i32 anchor_x;
-        i32 anchor_y;
-        u32 anchor_width;
-        u32 anchor_height;
-        u32 anchor;
-        u32 gravity;
-        u32 constraint_adjustment;
-        i32 offset_x;
-        i32 offset_y;
     };
 
     struct popup {
@@ -273,6 +297,7 @@ namespace {
         seat          seats[max_seats];
         keyboard      keyboards[max_keyboards];
         pointer       pointers[max_pointers];
+        xdg_base      xdg_bases[max_xdg_bases];
         xdg_surface   xdg_surfaces[max_xdg_surfaces];
         xdg_toplevel  xdg_toplevels[max_xdg_toplevels];
         positioner    positioners[max_positioners];
@@ -533,8 +558,30 @@ namespace {
         send_event(peer, message);
     }
 
+    void send_toplevel_capabilities(client& peer, u32 toplevel_id) {
+        constexpr u32 capabilities[] = {2, 3}; // maximize, fullscreen
+
+        wl::writer message;
+
+        message.begin(toplevel_id, 3);
+        message.put_u32(sizeof(capabilities));
+        message.put_u32(capabilities[0]);
+        message.put_u32(capabilities[1]);
+        send_event(peer, message);
+    }
+
     void send_xdg_configure(client& peer, xdg_surface& target, i32 width, i32 height) {
         if (target.toplevel_id != 0) {
+            if (target.version >= 4) {
+                const platform::display_mode mode = state.display->mode();
+                wl::writer                   bounds;
+
+                bounds.begin(target.toplevel_id, 2);
+                bounds.put_i32(static_cast<i32>(mode.width));
+                bounds.put_i32(static_cast<i32>(mode.height));
+                send_event(peer, bounds);
+            }
+
             u32 states[4]   = {};
             u32 state_count = 0;
 
@@ -585,13 +632,22 @@ namespace {
         if (target.popup_id == 0)
             return;
 
+        const i32 x =
+            target.pending_popup_geometry ? target.pending_popup_x : target.popup_x;
+        const i32 y =
+            target.pending_popup_geometry ? target.pending_popup_y : target.popup_y;
+        const u32 width  = target.pending_popup_geometry ? target.pending_popup_width
+                                                         : target.popup_width;
+        const u32 height = target.pending_popup_geometry ? target.pending_popup_height
+                                                         : target.popup_height;
+
         wl::writer configure;
 
         configure.begin(target.popup_id, 0);
-        configure.put_i32(target.popup_x);
-        configure.put_i32(target.popup_y);
-        configure.put_i32(static_cast<i32>(target.popup_width));
-        configure.put_i32(static_cast<i32>(target.popup_height));
+        configure.put_i32(x);
+        configure.put_i32(y);
+        configure.put_i32(static_cast<i32>(width));
+        configure.put_i32(static_cast<i32>(height));
         send_event(peer, configure);
 
         send_xdg_configure(peer, target, 0, 0);
@@ -1348,6 +1404,49 @@ namespace {
         }
     }
 
+    void update_popup_constraints(client& peer, surface& parent) {
+        const platform::display_mode mode = state.display->mode();
+
+        for (xdg_surface& role : peer.xdg_surfaces) {
+            if (role.id == 0 || !role.popup || !role.popup_reactive ||
+                role.popup_parent != &parent || role.window == nullptr)
+                continue;
+
+            i32 geometry_x = 0;
+            i32 geometry_y = 0;
+
+            if (parent.role != nullptr) {
+                geometry_x = parent.role->window_x;
+                geometry_y = parent.role->window_y;
+            }
+
+            const popup_placement placed = place_popup(
+                role.popup_rules, parent.x + geometry_x, parent.y + geometry_y, mode);
+
+            const i32 current_x =
+                role.pending_popup_geometry ? role.pending_popup_x : role.popup_x;
+            const i32 current_y =
+                role.pending_popup_geometry ? role.pending_popup_y : role.popup_y;
+            const u32 current_width =
+                role.pending_popup_geometry ? role.pending_popup_width : role.popup_width;
+            const u32 current_height = role.pending_popup_geometry
+                                           ? role.pending_popup_height
+                                           : role.popup_height;
+
+            if (placed.x == current_x && placed.y == current_y &&
+                placed.width == current_width && placed.height == current_height)
+                continue;
+
+            role.pending_popup_x        = placed.x;
+            role.pending_popup_y        = placed.y;
+            role.pending_popup_width    = placed.width;
+            role.pending_popup_height   = placed.height;
+            role.pending_popup_geometry = true;
+
+            send_popup_configure(peer, role);
+        }
+    }
+
     void commit_surface(client& peer, surface& target) {
         // An xdg surface is not allowed to show anything before the client
         // acknowledged its configure.
@@ -1363,6 +1462,14 @@ namespace {
             target.role->pending_window_geometry = false;
 
             damage_surface(target);
+        }
+
+        if (target.role != nullptr && target.role->pending_size_hints) {
+            target.role->max_width          = target.role->pending_max_width;
+            target.role->max_height         = target.role->pending_max_height;
+            target.role->min_width          = target.role->pending_min_width;
+            target.role->min_height         = target.role->pending_min_height;
+            target.role->pending_size_hints = false;
         }
 
         if (target.buffer_transform != target.pending_buffer_transform ||
@@ -1433,6 +1540,7 @@ namespace {
         apply_subsurface_state(peer, target);
         apply_deferred_commits(peer, target);
         update_subsurface_children(peer, target);
+        update_popup_constraints(peer, target);
     }
 
     rect intersect(const rect& left, const rect& right) {
@@ -1917,8 +2025,10 @@ namespace {
                     state.grabbed->y = static_cast<i32>(new_y < 0 ? 0 : new_y);
 
                     client* move_owner = owner_of_surface(state.grabbed);
-                    if (move_owner != nullptr)
+                    if (move_owner != nullptr) {
                         refresh_attached_positions(*move_owner, *state.grabbed);
+                        update_popup_constraints(*move_owner, *state.grabbed);
+                    }
 
                     damage_add(0, 0, state.canvas_width, state.canvas_height);
 
@@ -1958,19 +2068,46 @@ namespace {
                     if (height < 16)
                         height = 16;
 
+                    xdg_surface* resize_role =
+                        state.grabbed->role != nullptr &&
+                                state.grabbed->role->toplevel_id != 0
+                            ? state.grabbed->role
+                            : nullptr;
+                    if (resize_role != nullptr) {
+                        if (resize_role->min_width > 0 &&
+                            width < static_cast<long>(resize_role->min_width))
+                            width = resize_role->min_width;
+
+                        if (resize_role->min_height > 0 &&
+                            height < static_cast<long>(resize_role->min_height))
+                            height = resize_role->min_height;
+
+                        if (resize_role->max_width > 0 &&
+                            (resize_role->min_width == 0 ||
+                             resize_role->min_width <= resize_role->max_width) &&
+                            width > static_cast<long>(resize_role->max_width))
+                            width = resize_role->max_width;
+
+                        if (resize_role->max_height > 0 &&
+                            (resize_role->min_height == 0 ||
+                             resize_role->min_height <= resize_role->max_height) &&
+                            height > static_cast<long>(resize_role->max_height))
+                            height = resize_role->max_height;
+                    }
+
                     state.grabbed->x              = static_cast<i32>(x < 0 ? 0 : x);
                     state.grabbed->y              = static_cast<i32>(y < 0 ? 0 : y);
                     state.grabbed->visible_width  = static_cast<u32>(width);
                     state.grabbed->visible_height = static_cast<u32>(height);
 
-                    if (state.grabbed->role != nullptr &&
-                        state.grabbed->role->toplevel_id != 0) {
+                    if (resize_role != nullptr) {
                         client* owner = owner_of_surface(state.grabbed);
                         if (owner != nullptr) {
-                            send_xdg_configure(*owner, *state.grabbed->role,
+                            send_xdg_configure(*owner, *resize_role,
                                                static_cast<i32>(width),
                                                static_cast<i32>(height));
                             refresh_attached_positions(*owner, *state.grabbed);
+                            update_popup_constraints(*owner, *state.grabbed);
                         }
                     }
 
@@ -2076,7 +2213,7 @@ namespace {
                 send_global(peer, id, global_compositor, "wl_compositor", 4);
                 send_global(peer, id, global_shm, "wl_shm", 1);
                 send_global(peer, id, global_seat, "wl_seat", 4);
-                send_global(peer, id, global_xdg, "xdg_wm_base", 1);
+                send_global(peer, id, global_xdg, "xdg_wm_base", 5);
                 send_global(peer, id, global_subcompositor, "wl_subcompositor", 1);
                 send_global(peer, id, global_dmabuf, "zwp_linux_dmabuf_v1", 3);
                 send_global(peer, id, global_tearing, "wp_tearing_control_manager_v1", 1);
@@ -2130,7 +2267,21 @@ namespace {
             }
         }
         else if (name == global_xdg && strcmp(interface, "xdg_wm_base") == 0) {
-            create_object(peer, id, object_xdg_base, nullptr);
+            for (xdg_base& entry : peer.xdg_bases) {
+                if (entry.id != 0)
+                    continue;
+
+                entry.id      = id;
+                entry.version = version > 5 ? 5 : version;
+
+                if (create_object(peer, id, object_xdg_base, &entry) == nullptr) {
+                    entry = xdg_base{};
+
+                    return;
+                }
+
+                break;
+            }
         }
         else if (name == global_subcompositor &&
                  strcmp(interface, "wl_subcompositor") == 0) {
@@ -2732,7 +2883,14 @@ namespace {
     }
 
     void handle_xdg_base(client& peer, u32 opcode, wl::reader& arguments, object& entry) {
+        xdg_base* base = static_cast<xdg_base*>(entry.data);
+
+        const u32 base_version = base != nullptr ? base->version : 1;
+
         if (opcode == 0) {
+            if (base != nullptr)
+                *base = xdg_base{};
+
             destroy_object(peer, entry.id);
 
             return;
@@ -2741,13 +2899,14 @@ namespace {
         if (opcode == 1) {
             const u32 id = arguments.get_u32();
 
-            for (positioner& entry : peer.positioners) {
-                if (entry.id != 0)
+            for (positioner& target : peer.positioners) {
+                if (target.id != 0)
                     continue;
 
-                entry.id = id;
+                target    = positioner{};
+                target.id = id;
 
-                (void) create_object(peer, id, object_positioner, &entry);
+                (void) create_object(peer, id, object_positioner, &target);
 
                 return;
             }
@@ -2755,29 +2914,33 @@ namespace {
             return;
         }
 
-        if (opcode != 2)
-            return;
+        if (opcode == 2) {
+            const u32 id         = arguments.get_u32();
+            const u32 surface_id = arguments.get_u32();
 
-        const u32 id         = arguments.get_u32();
-        const u32 surface_id = arguments.get_u32();
+            object* surface_entry = find_object(peer, surface_id);
 
-        object* surface_entry = find_object(peer, surface_id);
+            if (surface_entry == nullptr || surface_entry->type != object_surface)
+                return;
 
-        if (surface_entry == nullptr || surface_entry->type != object_surface)
-            return;
+            for (xdg_surface& surface_role : peer.xdg_surfaces) {
+                if (surface_role.id != 0)
+                    continue;
 
-        for (xdg_surface& entry : peer.xdg_surfaces) {
-            if (entry.id != 0)
-                continue;
+                surface_role              = xdg_surface{};
+                surface_role.id           = id;
+                surface_role.version      = base_version;
+                surface_role.window       = static_cast<surface*>(surface_entry->data);
+                surface_role.window->role = &surface_role;
 
-            entry.id           = id;
-            entry.window       = static_cast<surface*>(surface_entry->data);
-            entry.window->role = &entry;
+                (void) create_object(peer, id, object_xdg_surface, &surface_role);
 
-            (void) create_object(peer, id, object_xdg_surface, &entry);
-
-            return;
+                return;
+            }
         }
+
+        if (opcode == 3)
+            arguments.get_u32(); // pong serial
     }
 
     void handle_xdg_surface(client& peer, u32 opcode, wl::reader& arguments,
@@ -2811,7 +2974,12 @@ namespace {
                 toplevel.xdg_surface_id = target.id;
                 target.toplevel_id      = id;
 
-                (void) create_object(peer, id, object_xdg_toplevel, &toplevel);
+                if (create_object(peer, id, object_xdg_toplevel, &toplevel) == nullptr)
+                    return;
+
+                if (target.version >= 5)
+                    send_toplevel_capabilities(peer, id);
+
                 send_xdg_configure(peer, target, 0, 0);
 
                 return;
@@ -2868,13 +3036,20 @@ namespace {
                 item.height            = placed.height;
                 item.grabbed           = false;
 
-                target.popup_id     = id;
-                target.popup        = true;
-                target.popup_parent = parent.window;
-                target.popup_x      = placed.x;
-                target.popup_y      = placed.y;
-                target.popup_width  = placed.width;
-                target.popup_height = placed.height;
+                target.popup_id               = id;
+                target.popup                  = true;
+                target.popup_parent           = parent.window;
+                target.popup_rules            = place;
+                target.popup_reactive         = place.reactive;
+                target.popup_x                = placed.x;
+                target.popup_y                = placed.y;
+                target.popup_width            = placed.width;
+                target.popup_height           = placed.height;
+                target.pending_popup_x        = placed.x;
+                target.pending_popup_y        = placed.y;
+                target.pending_popup_width    = placed.width;
+                target.pending_popup_height   = placed.height;
+                target.pending_popup_geometry = true;
 
                 if (create_object(peer, id, object_popup, &item) == nullptr)
                     return;
@@ -2904,8 +3079,39 @@ namespace {
             return;
         }
 
-        if (opcode == 4)
+        if (opcode == 4) {
             target.configured = true;
+
+            if (target.popup && target.pending_popup_geometry) {
+                target.popup_x                = target.pending_popup_x;
+                target.popup_y                = target.pending_popup_y;
+                target.popup_width            = target.pending_popup_width;
+                target.popup_height           = target.pending_popup_height;
+                target.pending_popup_geometry = false;
+
+                if (target.window != nullptr && target.window->mapped &&
+                    target.popup_parent != nullptr) {
+                    i32 geometry_x = 0;
+                    i32 geometry_y = 0;
+
+                    if (target.popup_parent->role != nullptr) {
+                        geometry_x = target.popup_parent->role->window_x;
+                        geometry_y = target.popup_parent->role->window_y;
+                    }
+
+                    damage_surface(*target.window);
+
+                    target.window->x =
+                        target.popup_parent->x + geometry_x + target.popup_x;
+                    target.window->y =
+                        target.popup_parent->y + geometry_y + target.popup_y;
+
+                    refresh_attached_positions(peer, *target.window);
+                    damage_surface(*target.window);
+                    update_pointer_focus();
+                }
+            }
+        }
     }
 
     void apply_xdg_toplevel_state(client& peer, xdg_surface& target, bool maximized,
@@ -3027,12 +3233,30 @@ namespace {
 
             return;
         }
-        case 7:
-        case 8:
-            arguments.get_i32();
-            arguments.get_i32();
+        case 7: {
+            const i32 width  = arguments.get_i32();
+            const i32 height = arguments.get_i32();
+
+            if (width >= 0 && height >= 0) {
+                role.pending_max_width  = static_cast<u32>(width);
+                role.pending_max_height = static_cast<u32>(height);
+                role.pending_size_hints = true;
+            }
 
             return;
+        }
+        case 8: {
+            const i32 width  = arguments.get_i32();
+            const i32 height = arguments.get_i32();
+
+            if (width >= 0 && height >= 0) {
+                role.pending_min_width  = static_cast<u32>(width);
+                role.pending_min_height = static_cast<u32>(height);
+                role.pending_size_hints = true;
+            }
+
+            return;
+        }
         case 9:
             apply_xdg_toplevel_state(peer, role, true, role.fullscreen);
 
@@ -3205,6 +3429,8 @@ namespace {
 
             return;
         case 7:
+            target.reactive = true;
+
             return;
         case 8:
             arguments.get_i32();
@@ -3273,8 +3499,58 @@ namespace {
         }
 
         if (opcode == 2) {
-            arguments.get_u32();
-            arguments.get_u32();
+            const u32 positioner_id = arguments.get_u32();
+            const u32 token         = arguments.get_u32();
+
+            object* xdg_entry = find_object(peer, target.xdg_surface_id);
+            object* pos_entry = find_object(peer, positioner_id);
+
+            if (xdg_entry == nullptr || xdg_entry->type != object_xdg_surface ||
+                pos_entry == nullptr || pos_entry->type != object_positioner)
+                return;
+
+            xdg_surface& xdg = *static_cast<xdg_surface*>(xdg_entry->data);
+
+            if (!xdg.popup || xdg.popup_id != target.id || xdg.popup_parent == nullptr)
+                return;
+
+            const positioner& rules = *static_cast<positioner*>(pos_entry->data);
+
+            if (rules.width == 0 || rules.height == 0)
+                return;
+
+            i32 geometry_x = 0;
+            i32 geometry_y = 0;
+
+            if (xdg.popup_parent->role != nullptr) {
+                geometry_x = xdg.popup_parent->role->window_x;
+                geometry_y = xdg.popup_parent->role->window_y;
+            }
+
+            const popup_placement placed =
+                place_popup(rules, xdg.popup_parent->x + geometry_x,
+                            xdg.popup_parent->y + geometry_y, state.display->mode());
+
+            xdg.popup_rules            = rules;
+            xdg.popup_reactive         = rules.reactive;
+            xdg.pending_popup_x        = placed.x;
+            xdg.pending_popup_y        = placed.y;
+            xdg.pending_popup_width    = placed.width;
+            xdg.pending_popup_height   = placed.height;
+            xdg.pending_popup_geometry = true;
+
+            target.x      = placed.x;
+            target.y      = placed.y;
+            target.width  = placed.width;
+            target.height = placed.height;
+
+            wl::writer repositioned;
+
+            repositioned.begin(target.id, 2);
+            repositioned.put_u32(token);
+            send_event(peer, repositioned);
+
+            send_popup_configure(peer, xdg);
         }
     }
 

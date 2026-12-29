@@ -19,10 +19,12 @@ The server core implements:
 - `wl_buffer` (`destroy`, `release`)
 - `wl_seat` (keyboard and pointer capabilities), `wl_keyboard` (keymap, enter,
   key), `wl_pointer` (enter, leave, motion, button, axis)
-- `xdg_wm_base`, `xdg_surface` (configure/ack, window geometry),
-  `xdg_toplevel` (configure with resize dimensions, maximized/fullscreen states,
-  move, resize, map), `xdg_positioner` and `xdg_popup` (anchored placement,
-  constraint adjustment, grabs, dismiss)
+- `xdg_wm_base` (v5), `xdg_surface` (configure/ack, window geometry),
+  `xdg_toplevel` (configure with resize dimensions, maximized/fullscreen
+  states, move, resize, map, minimize/maximize size hints, configure bounds and
+  capability advertisement), `xdg_positioner` (v5, including reactive popups)
+  and `xdg_popup` (anchored placement, constraint adjustment, grabs, dismiss,
+  reposition)
 - `wl_subcompositor`, `wl_subsurface` (synchronized/desynchronized commits,
   double-buffered position and sibling stacking)
 - `wp_fifo_manager_v1` (`wp_fifo_v1`) and `wp_commit_timing_manager_v1`

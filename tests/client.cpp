@@ -99,12 +99,21 @@ namespace {
         bool popup_configured;
         bool popup_frame;
         bool sub_frame;
+        bool capabilities_seen;
+        bool bounds_seen;
+        bool maximize_capability;
+        bool fullscreen_capability;
+        bool popup_repositioned;
         u32  configure_serial;
         u32  popup_serial;
+        u32  popup_configure_count;
+        u32  popup_reposition_token;
         i32  popup_x;
         i32  popup_y;
         u32  popup_width;
         u32  popup_height;
+        i32  bounds_width;
+        i32  bounds_height;
     };
 
     bool write_all(int fd, const void* data, usz size) {
@@ -228,7 +237,7 @@ namespace {
                     client.have_seat = true;
                 }
                 else if (name == global_xdg && strcmp(interface, "xdg_wm_base") == 0) {
-                    bind_global(client.fd, name, interface, 1, xdg_base_id);
+                    bind_global(client.fd, name, interface, 5, xdg_base_id);
 
                     client.have_xdg = true;
                 }
@@ -243,6 +252,24 @@ namespace {
                 client.configure_serial = arguments.get_u32();
                 client.configured       = true;
             }
+            else if (header.object == toplevel_id && header.opcode == 2) {
+                client.bounds_width  = arguments.get_i32();
+                client.bounds_height = arguments.get_i32();
+                client.bounds_seen   = true;
+            }
+            else if (header.object == toplevel_id && header.opcode == 3) {
+                const u32 bytes = arguments.get_u32();
+
+                for (u32 index = 0; index < bytes / 4; ++index) {
+                    const u32 capability = arguments.get_u32();
+                    if (capability == 2)
+                        client.maximize_capability = true;
+                    else if (capability == 3)
+                        client.fullscreen_capability = true;
+                }
+
+                client.capabilities_seen = true;
+            }
             else if (header.object == popup_xdg_id && header.opcode == 0) {
                 client.popup_serial     = arguments.get_u32();
                 client.popup_configured = true;
@@ -252,6 +279,12 @@ namespace {
                 client.popup_y      = arguments.get_i32();
                 client.popup_width  = arguments.get_u32();
                 client.popup_height = arguments.get_u32();
+
+                ++client.popup_configure_count;
+            }
+            else if (header.object == popup_id && header.opcode == 2) {
+                client.popup_reposition_token = arguments.get_u32();
+                client.popup_repositioned     = true;
             }
             else if (header.object == buffer_id && header.opcode == 0) {
                 client.released = true;
@@ -568,6 +601,24 @@ int main(int argc, char** argv) {
         (void) send_message(client.fd, message);
     }
 
+    {
+        wl::writer message;
+
+        message.begin(toplevel_id, 7);
+        message.put_i32(300);
+        message.put_i32(240);
+        (void) send_message(client.fd, message);
+    }
+
+    {
+        wl::writer message;
+
+        message.begin(toplevel_id, 8);
+        message.put_i32(100);
+        message.put_i32(80);
+        (void) send_message(client.fd, message);
+    }
+
     // The initial empty commit asks for the first configure.
     {
         wl::writer message;
@@ -576,13 +627,22 @@ int main(int argc, char** argv) {
         (void) send_message(client.fd, message);
     }
 
-    while (!client.configured) {
+    while (!client.configured || !client.capabilities_seen || !client.bounds_seen) {
         if (!receive(client)) {
             printf("client: configure timeout\n");
 
             return 1;
         }
     }
+
+    if (!client.maximize_capability || !client.fullscreen_capability ||
+        client.bounds_width != 640 || client.bounds_height != 480) {
+        printf("client: xdg capabilities/bounds missing\n");
+
+        return 1;
+    }
+
+    printf("XDG_V5_OK\n");
 
     {
         wl::writer message;
@@ -685,6 +745,13 @@ int main(int argc, char** argv) {
     {
         wl::writer message;
 
+        message.begin(positioner_id, 7);
+        (void) send_message(client.fd, message);
+    }
+
+    {
+        wl::writer message;
+
         message.begin(compositor_id, 0);
         message.put_u32(popup_surface_id);
         (void) send_message(client.fd, message);
@@ -764,6 +831,53 @@ int main(int argc, char** argv) {
         message.begin(popup_surface_id, 6);
         (void) send_message(client.fd, message);
     }
+
+    {
+        wl::writer message;
+
+        message.begin(positioner_id, 6);
+        message.put_i32(12);
+        message.put_i32(13);
+        (void) send_message(client.fd, message);
+    }
+
+    {
+        wl::writer message;
+
+        message.begin(popup_id, 2);
+        message.put_u32(positioner_id);
+        message.put_u32(9);
+        (void) send_message(client.fd, message);
+    }
+
+    client.popup_configured = false;
+
+    while (!client.popup_repositioned || !client.popup_configured ||
+           client.popup_reposition_token != 9 || client.popup_configure_count < 2) {
+        if (!receive(client)) {
+            printf("client: popup reposition timeout\n");
+
+            return 1;
+        }
+    }
+
+    if (client.popup_x != 40 || client.popup_y != 39 ||
+        client.popup_width != popup_width || client.popup_height != popup_height) {
+        printf("client: popup reposition geometry %d,%d %ux%u\n", client.popup_x,
+               client.popup_y, client.popup_width, client.popup_height);
+
+        return 1;
+    }
+
+    {
+        wl::writer message;
+
+        message.begin(popup_xdg_id, 4);
+        message.put_u32(client.popup_serial);
+        (void) send_message(client.fd, message);
+    }
+
+    printf("POPUP_REPOSITION_OK\n");
 
     // Subsurface attached to the main window.
     {
