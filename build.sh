@@ -17,11 +17,15 @@ x86_64)
     target=x86_64-unknown-elf
     arch_flags=-mno-red-zone
     builtins_name=libclang_rt.builtins-x86_64.a
+    link_flags=
+    base_flag=-Wl,-Ttext-segment=0x40000000
     ;;
 aarch64)
     target=aarch64-unknown-elf
     arch_flags="-mno-outline-atomics -mstrict-align"
     builtins_name=libclang_rt.builtins-aarch64.a
+    link_flags=-fuse-ld=lld
+    base_flag=-Wl,--image-base=0x50000000
     ;;
 *)
     echo "wayland-compositor: unknown ASTIA_ARCH '$arch'" >&2
@@ -31,6 +35,11 @@ esac
 
 resource=$($clang --target=$target -print-resource-dir)
 builtins=$(find "$resource" -name "$builtins_name" -print -quit 2>/dev/null || true)
+
+if [ -z "$builtins" ] && [ "$arch" = aarch64 ]; then
+    gcc=${ASTIA_GCC:-aarch64-linux-gnu-gcc}
+    builtins=$("$gcc" -print-libgcc-file-name 2>/dev/null || true)
+fi
 
 if [ ! -f "$sysroot/lib/libastia_libc.a" ]; then
     echo "Astia sysroot missing: $sysroot/lib/libastia_libc.a" >&2
@@ -98,15 +107,15 @@ for source in \
 done
 
 # shellcheck disable=SC2086
-"$cxx" --target="$target" -nostdlib -nostartfiles -nodefaultlibs -static \
-    -Wl,-no-pie -Wl,-e,_start -Wl,-Ttext-segment=0x40000000 \
+"$cxx" $link_flags --target="$target" -nostdlib -nostartfiles -nodefaultlibs \
+    -static -Wl,-no-pie -Wl,-e,_start $base_flag \
     -o "$out/bin/waylandd" "$crt0" $compositor_objects \
     "$sysroot/lib/libastia_libc.a" "$builtins"
 
 compile -c "$root/tests/client.cpp" -o "$out/obj/client.o"
 # shellcheck disable=SC2086
-"$cxx" --target="$target" -nostdlib -nostartfiles -nodefaultlibs -static \
-    -Wl,-no-pie -Wl,-e,_start -Wl,-Ttext-segment=0x40000000 \
+"$cxx" $link_flags --target="$target" -nostdlib -nostartfiles -nodefaultlibs \
+    -static -Wl,-no-pie -Wl,-e,_start $base_flag \
     -o "$out/bin/wayland-client" "$crt0" "$out/obj/client.o" \
     "$sysroot/lib/libastia_libc.a" "$builtins"
 
@@ -132,9 +141,10 @@ if [ "$vulkan" -eq 1 ] && [ "$wayland" -eq 1 ]; then
 
     compile_c_pie -c "$root/tests/vulkan_frame.c" -o "$out/obj/vulkan_frame.o"
     compile_vulkan -c "$root/tests/client.cpp" -o "$out/obj/client-vulkan.o"
-    "$cxx" --target="$target" -nostdlib -Wl,-Bdynamic -Wl,-pie -Wl,-e,_start \
-        -Wl,--dynamic-linker=/lib/ld.astia.so -Wl,-rpath-link,"$sysroot/lib" \
-        -Wl,--allow-shlib-undefined -o "$out/bin/wayland-vulkan-client" \
+    "$cxx" $link_flags --target="$target" -nostdlib -Wl,-Bdynamic -Wl,-pie \
+        -Wl,-e,_start -Wl,--dynamic-linker=/lib/ld.astia.so \
+        -Wl,-rpath-link,"$sysroot/lib" -Wl,--allow-shlib-undefined \
+        -o "$out/bin/wayland-vulkan-client" \
         "$crt0" "$builtins" "$out/obj/client-vulkan.o" "$out/obj/vulkan_frame.o" \
         "$sysroot/lib/libvulkan.so" "$sysroot/lib/libc.so"
 
@@ -143,9 +153,10 @@ if [ "$vulkan" -eq 1 ] && [ "$wayland" -eq 1 ]; then
             "$sysroot/share/wayland-protocols/generated/xdg-shell-protocol.c" \
             -o "$out/obj/xdg-shell-protocol.o"
         compile_c_pie -c "$root/tests/wsi_client.c" -o "$out/obj/wsi_client.o"
-        "$clang" --target="$target" -nostdlib -Wl,-Bdynamic -Wl,-pie -Wl,-e,_start \
-            -Wl,--dynamic-linker=/lib/ld.astia.so -Wl,-rpath-link,"$sysroot/lib" \
-            -Wl,--allow-shlib-undefined -o "$out/bin/wayland-wsi-client" \
+        "$clang" $link_flags --target="$target" -nostdlib -Wl,-Bdynamic -Wl,-pie \
+            -Wl,-e,_start -Wl,--dynamic-linker=/lib/ld.astia.so \
+            -Wl,-rpath-link,"$sysroot/lib" -Wl,--allow-shlib-undefined \
+            -o "$out/bin/wayland-wsi-client" \
             "$crt0" "$builtins" "$out/obj/wsi_client.o" "$out/obj/xdg-shell-protocol.o" \
             "$sysroot/lib/libvulkan.so" "$sysroot/lib/libwayland-client.so" \
             "$sysroot/lib/libc.so"

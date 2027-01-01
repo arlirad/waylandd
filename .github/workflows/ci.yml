@@ -28,3 +28,59 @@ jobs:
         env:
           CXX: g++
         run: tests/host.sh
+
+  astia:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Install Astia cross build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            binutils clang-18 libclang-rt-18-dev python3
+
+      - name: Assemble Astia sysroot from astia-packages
+        run: |
+          python3 - <<'INNER'
+          import json
+          import pathlib
+          import subprocess
+          import urllib.request
+
+          base = "https://raw.githubusercontent.com/arlirad/astia-packages/refs/heads/main/x86_64"
+          with urllib.request.urlopen(f"{base}/index.json") as response:
+              index = json.load(response)
+
+          versions = index["packages"]["libc"]["versions"]
+          version = max(versions, key=lambda value: tuple(int(part) for part in value.split(".")))
+          url = f"{base}/libc.{version}.tar.gz"
+          archive = pathlib.Path(f"libc.{version}.tar.gz")
+          print(f"fetching {url}")
+          urllib.request.urlretrieve(url, archive)
+          sysroot = pathlib.Path("astia-sysroot")
+          sysroot.mkdir(exist_ok=True)
+          subprocess.run(["tar", "xzf", str(archive), "-C", str(sysroot)], check=True)
+          INNER
+
+      - name: Build for Astia
+        env:
+          ASTIA_SYSROOT: ${{ github.workspace }}/astia-sysroot
+          ASTIA_CRT0: ${{ github.workspace }}/astia-sysroot/lib/crt0.o
+          ASTIA_ARCH: x86_64
+          WAYLAND_BUILD: ${{ github.workspace }}/build-astia
+          CLANG: clang-18
+          CXX: clang++-18
+        run: sh build.sh
+
+      - name: Verify Astia executable
+        run: |
+          binary=build-astia/bin/waylandd
+          test -x "$binary"
+          readelf -h "$binary" | grep -q 'Type:.*EXEC'
+          ! readelf -l "$binary" | grep -q INTERP
+          readelf -h build-astia/bin/wayland-client | grep -q 'Type:.*EXEC'
