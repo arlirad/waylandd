@@ -29,6 +29,8 @@ The server core implements:
   double-buffered position and sibling stacking)
 - `wp_fifo_manager_v1` (`wp_fifo_v1`) and `wp_commit_timing_manager_v1`
   (`wp_commit_timer_v1`) for explicit FIFO pacing without frame callbacks
+- `wp_viewporter` (`wp_viewport` double-buffered source crop and destination
+  scaling)
 
 Surfaces are presented through `/dev/gfx`.  A single fullscreen opaque XRGB
 dmabuf is imported by the kernel and flipped directly (`compositor: direct
@@ -76,8 +78,8 @@ It is freestanding C++ (no C++ standard library); libc supplies the C runtime.
 `tests/run.sh` cross-builds both programs, packs them into a boot initrd with a
 small init, boots the result through GRUB in QEMU (so the kernel gets a linear
 framebuffer), and checks that the client committed an SHM rectangle, mapped an
-anchored xdg popup and a synchronized subsurface, and both processes exited
-cleanly.
+anchored xdg popup, cropped/scaled it through `wp_viewporter` and synchronized
+subsurface, and both processes exited cleanly.
 
 When the kernel carries the combined `ps2` module, the harness also injects
 mouse motion and a button through QMP and the client requires the pointer

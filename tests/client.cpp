@@ -53,6 +53,8 @@ namespace {
     constexpr u32 sub_surface_id    = 25;
     constexpr u32 sub_buffer_id     = 26;
     constexpr u32 sub_callback_id   = 27;
+    constexpr u32 viewporter_id     = 28;
+    constexpr u32 viewport_id       = 29;
 
     constexpr u32 rectangle_width  = 64;
     constexpr u32 rectangle_height = 64;
@@ -78,6 +80,7 @@ namespace {
     constexpr u32 global_seat          = 3;
     constexpr u32 global_xdg           = 4;
     constexpr u32 global_subcompositor = 5;
+    constexpr u32 global_viewporter    = 11;
 
     constexpr u32 format_xrgb8888 = 1;
 
@@ -90,6 +93,7 @@ namespace {
         bool have_seat;
         bool have_xdg;
         bool have_subcompositor;
+        bool have_viewporter;
         bool configured;
         bool released;
         bool done;
@@ -247,6 +251,12 @@ namespace {
 
                     client.have_subcompositor = true;
                 }
+                else if (name == global_viewporter &&
+                         strcmp(interface, "wp_viewporter") == 0) {
+                    bind_global(client.fd, name, interface, 1, viewporter_id);
+
+                    client.have_viewporter = true;
+                }
             }
             else if (header.object == xdg_surface_id && header.opcode == 0) {
                 client.configure_serial = arguments.get_u32();
@@ -355,7 +365,7 @@ namespace {
 
     bool registry_ready(const client_state& client) {
         return client.have_compositor && client.have_shm && client.have_seat &&
-               client.have_xdg && client.have_subcompositor;
+               client.have_xdg && client.have_subcompositor && client.have_viewporter;
     }
 } // namespace
 
@@ -779,6 +789,35 @@ int main(int argc, char** argv) {
     {
         wl::writer message;
 
+        message.begin(viewporter_id, 1);
+        message.put_u32(viewport_id);
+        message.put_u32(popup_surface_id);
+        (void) send_message(client.fd, message);
+    }
+
+    {
+        wl::writer message;
+
+        message.begin(viewport_id, 1);
+        message.put_i32(8 << 8);
+        message.put_i32(8 << 8);
+        message.put_i32(16 << 8);
+        message.put_i32(16 << 8);
+        (void) send_message(client.fd, message);
+    }
+
+    {
+        wl::writer message;
+
+        message.begin(viewport_id, 2);
+        message.put_i32(24);
+        message.put_i32(24);
+        (void) send_message(client.fd, message);
+    }
+
+    {
+        wl::writer message;
+
         message.begin(popup_surface_id, 6);
         (void) send_message(client.fd, message);
     }
@@ -951,6 +990,7 @@ int main(int argc, char** argv) {
         }
     }
 
+    printf("VIEWPORTER_OK\n");
     printf("POPUP_OK\n");
     printf("SUBSURFACE_OK\n");
     printf("CLIENT_OK\n");

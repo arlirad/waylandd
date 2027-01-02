@@ -42,6 +42,7 @@ namespace {
     constexpr u32 max_subsurfaces     = 8;
     constexpr u32 max_positioners     = 4;
     constexpr u32 max_popups          = 8;
+    constexpr u32 max_viewports       = 8;
     constexpr u32 max_fds             = 8;
     constexpr u32 max_dmabuf_params   = 8;
     constexpr u32 max_frame_callbacks = 8;
@@ -74,6 +75,8 @@ namespace {
     constexpr u32 object_fifo                  = 26;
     constexpr u32 object_commit_timing_manager = 27;
     constexpr u32 object_commit_timer          = 28;
+    constexpr u32 object_viewporter            = 29;
+    constexpr u32 object_viewport              = 30;
 
     constexpr u32 global_compositor    = 1;
     constexpr u32 global_shm           = 2;
@@ -85,6 +88,7 @@ namespace {
     constexpr u32 global_output        = 8;
     constexpr u32 global_fifo          = 9;
     constexpr u32 global_commit_timing = 10;
+    constexpr u32 global_viewporter    = 11;
 
     constexpr u32 seat_pointer_capability  = 1;
     constexpr u32 seat_keyboard_capability = 2;
@@ -139,6 +143,7 @@ namespace {
 
     struct xdg_surface;
     struct subsurface;
+    struct viewport;
 
     struct xdg_base {
         u32 id;
@@ -162,26 +167,34 @@ namespace {
     };
 
     struct surface {
-        u32          id;
-        bool         used;
-        bool         configured;
-        bool         mapped;
-        i32          x;
-        i32          y;
-        u32          z;
-        buffer*      attached;
-        buffer*      current;
-        u32          frame_callbacks[max_frame_callbacks];
-        u32          buffer_transform         = 0;
-        u32          pending_buffer_transform = 0;
-        u32          buffer_scale             = 1;
-        u32          pending_buffer_scale     = 1;
-        u32          visible_width;
-        u32          visible_height;
-        bool         attached_clear;
-        bool         commit_deferred;
-        xdg_surface* role;
-        subsurface*  sub;
+        u32                      id;
+        bool                     used;
+        bool                     configured;
+        bool                     mapped;
+        i32                      x;
+        i32                      y;
+        u32                      z;
+        buffer*                  attached;
+        buffer*                  current;
+        u32                      frame_callbacks[max_frame_callbacks];
+        u32                      buffer_transform         = 0;
+        u32                      pending_buffer_transform = 0;
+        u32                      buffer_scale             = 1;
+        u32                      pending_buffer_scale     = 1;
+        u32                      visible_width;
+        u32                      visible_height;
+        bool                     attached_clear;
+        bool                     commit_deferred;
+        xdg_surface*             role;
+        subsurface*              sub;
+        viewport*                view;
+        ::core::render::viewport viewport_state;
+        ::core::render::viewport pending_viewport;
+    };
+
+    struct viewport {
+        u32      id;
+        surface* surface;
     };
 
     struct xdg_surface {
@@ -303,6 +316,7 @@ namespace {
         positioner    positioners[max_positioners];
         popup         popups[max_popups];
         subsurface    subsurfaces[max_subsurfaces];
+        viewport      viewports[max_viewports];
     };
 
     struct server_state {
@@ -802,6 +816,17 @@ namespace {
         }
 
         const buffer& source = *item.current;
+
+        if (item.viewport_state.source_set || item.viewport_state.destination_set) {
+            const ::core::render::extent extent = ::core::render::viewport_extent(
+                source.width, source.height, item.buffer_transform, item.buffer_scale,
+                item.viewport_state);
+
+            width  = extent.width;
+            height = extent.height;
+
+            return;
+        }
 
         const ::core::render::extent extent = ::core::render::surface_extent(
             source.width, source.height, item.buffer_transform, item.buffer_scale,
@@ -1511,6 +1536,72 @@ namespace {
             }
         }
 
+        ::core::render::viewport next_viewport = target.pending_viewport;
+
+        if (next_viewport.source_set) {
+            bool valid = true;
+
+            if (target.current != nullptr) {
+                u32 pre_width  = 0;
+                u32 pre_height = 0;
+
+                ::core::render::viewport_pre_extent(
+                    target.current->width, target.current->height,
+                    target.buffer_transform, target.buffer_scale, pre_width, pre_height);
+
+                const i64 source_x = next_viewport.source_x;
+                const i64 source_y = next_viewport.source_y;
+                const i64 source_w = next_viewport.source_width;
+                const i64 source_h = next_viewport.source_height;
+
+                if (source_x < 0 || source_y < 0 || source_w <= 0 || source_h <= 0 ||
+                    source_x + source_w > (static_cast<i64>(pre_width) << 8) ||
+                    source_y + source_h > (static_cast<i64>(pre_height) << 8))
+                    valid = false;
+
+                if (!next_viewport.destination_set &&
+                    (((source_w & 0xff) != 0) || ((source_h & 0xff) != 0)))
+                    valid = false;
+            }
+
+            if (!valid) {
+                next_viewport.source_set    = target.viewport_state.source_set;
+                next_viewport.source_x      = target.viewport_state.source_x;
+                next_viewport.source_y      = target.viewport_state.source_y;
+                next_viewport.source_width  = target.viewport_state.source_width;
+                next_viewport.source_height = target.viewport_state.source_height;
+            }
+        }
+
+        const bool viewport_changed =
+            target.viewport_state.source_set != next_viewport.source_set ||
+            target.viewport_state.destination_set != next_viewport.destination_set ||
+            (next_viewport.source_set &&
+             (target.viewport_state.source_x != next_viewport.source_x ||
+              target.viewport_state.source_y != next_viewport.source_y ||
+              target.viewport_state.source_width != next_viewport.source_width ||
+              target.viewport_state.source_height != next_viewport.source_height)) ||
+            (next_viewport.destination_set && (target.viewport_state.destination_width !=
+                                                   next_viewport.destination_width ||
+                                               target.viewport_state.destination_height !=
+                                                   next_viewport.destination_height));
+        if (viewport_changed) {
+            damage_surface(target);
+
+            target.viewport_state = next_viewport;
+
+            damage_surface(target);
+
+            if (next_viewport.destination_set)
+                report("compositor: viewport %ux%u surface %u\n",
+                       next_viewport.destination_width, next_viewport.destination_height,
+                       target.id);
+            else if (next_viewport.source_set)
+                report("compositor: viewport %ux%u surface %u\n",
+                       static_cast<u32>(next_viewport.source_width >> 8),
+                       static_cast<u32>(next_viewport.source_height >> 8), target.id);
+        }
+
         // Cursor surfaces are drawn by compose(), not mapped as windows.
         if (state.cursor == &target) {
             damage_cursor();
@@ -1704,6 +1795,8 @@ namespace {
         const bool swap          = (item.buffer_transform & 1) != 0;
         const u32  scaled_width  = swap ? source.height : source.width;
         const u32  scaled_height = swap ? source.width : source.height;
+        const bool view_active =
+            item.viewport_state.source_set || item.viewport_state.destination_set;
 
         u32* const pixels = state.canvas;
 
@@ -1728,8 +1821,18 @@ namespace {
                 u32 sx = 0;
                 u32 sy = 0;
 
-                ::core::render::destination_to_source(tx, ty, source.width, source.height,
-                                                      item.buffer_transform, sx, sy);
+                if (view_active) {
+                    if (!::core::render::viewport_destination_to_source(
+                            static_cast<u32>(local_x), static_cast<u32>(local_y),
+                            source.width, source.height, item.buffer_transform, scale,
+                            item.viewport_state, sx, sy))
+                        continue;
+                }
+                else {
+                    ::core::render::destination_to_source(tx, ty, source.width,
+                                                          source.height,
+                                                          item.buffer_transform, sx, sy);
+                }
 
                 u32 sample = 0;
 
@@ -1793,6 +1896,9 @@ namespace {
             return false;
 
         if (found->buffer_transform != 0 || found->buffer_scale != 1)
+            return false;
+
+        if (found->viewport_state.source_set || found->viewport_state.destination_set)
             return false;
 
         if ((found->visible_width != 0 && found->visible_width != state.canvas_width) ||
@@ -2221,6 +2327,7 @@ namespace {
                 send_global(peer, id, global_fifo, "wp_fifo_manager_v1", 1);
                 send_global(peer, id, global_commit_timing, "wp_commit_timing_manager_v1",
                             1);
+                send_global(peer, id, global_viewporter, "wp_viewporter", 1);
             }
         }
     }
@@ -2305,6 +2412,9 @@ namespace {
         else if (name == global_commit_timing &&
                  strcmp(interface, "wp_commit_timing_manager_v1") == 0) {
             create_object(peer, id, object_commit_timing_manager, nullptr);
+        }
+        else if (name == global_viewporter && strcmp(interface, "wp_viewporter") == 0) {
+            create_object(peer, id, object_viewporter, nullptr);
         }
     }
 
@@ -2664,6 +2774,9 @@ namespace {
 
             if (state.cursor == &target)
                 state.cursor = nullptr;
+
+            if (target.view != nullptr)
+                target.view->surface = nullptr;
 
             damage_surface(target);
 
@@ -3339,6 +3452,114 @@ namespace {
         }
     }
 
+    void handle_viewporter(client& peer, u32 opcode, wl::reader& arguments,
+                           object& entry) {
+        if (opcode == 0) {
+            destroy_object(peer, entry.id);
+
+            return;
+        }
+
+        if (opcode != 1)
+            return;
+
+        const u32 id         = arguments.get_u32();
+        const u32 surface_id = arguments.get_u32();
+
+        object* surface_entry = find_object(peer, surface_id);
+
+        if (surface_entry == nullptr || surface_entry->type != object_surface)
+            return;
+
+        surface& target = *static_cast<surface*>(surface_entry->data);
+
+        if (target.view != nullptr)
+            return;
+
+        for (viewport& item : peer.viewports) {
+            if (item.id != 0)
+                continue;
+
+            item.id                 = id;
+            item.surface            = &target;
+            target.view             = &item;
+            target.pending_viewport = ::core::render::viewport{};
+
+            if (create_object(peer, id, object_viewport, &item) == nullptr) {
+                item        = viewport{};
+                target.view = nullptr;
+
+                return;
+            }
+
+            report("compositor: viewport surface %u\n", surface_id);
+
+            return;
+        }
+    }
+
+    void handle_viewport(client& peer, u32 opcode, wl::reader& arguments, object& entry) {
+        viewport& target = *static_cast<viewport*>(entry.data);
+
+        if (opcode == 0) {
+            if (target.surface != nullptr && target.surface->view == &target) {
+                target.surface->view             = nullptr;
+                target.surface->pending_viewport = ::core::render::viewport{};
+            }
+
+            destroy_object(peer, entry.id);
+
+            target = viewport{};
+
+            return;
+        }
+
+        if (target.surface == nullptr)
+            return;
+
+        surface& item = *target.surface;
+
+        if (opcode == 1) {
+            const i32 x      = arguments.get_i32();
+            const i32 y      = arguments.get_i32();
+            const i32 width  = arguments.get_i32();
+            const i32 height = arguments.get_i32();
+
+            if (x == -256 && y == -256 && width == -256 && height == -256) {
+                item.pending_viewport.source_set = false;
+
+                return;
+            }
+
+            if (x >= 0 && y >= 0 && width > 0 && height > 0) {
+                item.pending_viewport.source_set    = true;
+                item.pending_viewport.source_x      = x;
+                item.pending_viewport.source_y      = y;
+                item.pending_viewport.source_width  = width;
+                item.pending_viewport.source_height = height;
+            }
+
+            return;
+        }
+
+        if (opcode == 2) {
+            const i32 width  = arguments.get_i32();
+            const i32 height = arguments.get_i32();
+
+            if (width == -1 && height == -1) {
+                item.pending_viewport.destination_set = false;
+
+                return;
+            }
+
+            if (width > 0 && height > 0) {
+                item.pending_viewport.destination_set    = true;
+                item.pending_viewport.destination_width  = static_cast<u32>(width);
+                item.pending_viewport.destination_height = static_cast<u32>(height);
+            }
+        }
+    }
+
     void handle_tearing_manager(client& peer, u32 opcode, wl::reader& arguments,
                                 object& entry) {
         if (opcode == 0) {
@@ -3735,6 +3956,12 @@ namespace {
             break;
         case object_commit_timer:
             handle_commit_timer(peer, header.opcode, arguments, *entry);
+            break;
+        case object_viewporter:
+            handle_viewporter(peer, header.opcode, arguments, *entry);
+            break;
+        case object_viewport:
+            handle_viewport(peer, header.opcode, arguments, *entry);
             break;
         case object_seat:
             handle_seat(peer, header.opcode, arguments, *entry);
