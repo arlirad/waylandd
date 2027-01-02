@@ -61,27 +61,33 @@ namespace backend {
             return false;
         }
 
-        gfx_alloc allocation{};
-
-        allocation.desc.width  = hardware.width;
-        allocation.desc.height = hardware.height;
-        allocation.desc.pitch  = hardware.pitch;
-        allocation.desc.format = hardware.format;
-        allocation.desc.usage  = GFX_USAGE_CPU_WRITE | GFX_USAGE_SCANOUT;
-
-        if (ioctl(_fd, GFX_IOCTL_ALLOC_BUFFER, &allocation) < 0) {
-            printf("compositor: buffer allocation failed\n");
-
-            return false;
-        }
-
         gfx_scanout_desc scanout{};
 
-        scanout.buffer.handle  = allocation.info.handle;
         scanout.width          = hardware.width;
         scanout.visible_height = hardware.height;
         scanout.pitch          = hardware.pitch;
         scanout.format         = hardware.format;
+
+        for (uint32_t index = 0; index < 2; ++index) {
+            gfx_alloc allocation{};
+
+            allocation.desc.width  = hardware.width;
+            allocation.desc.height = hardware.height;
+            allocation.desc.pitch  = hardware.pitch;
+            allocation.desc.format = hardware.format;
+            allocation.desc.usage  = GFX_USAGE_CPU_WRITE | GFX_USAGE_SCANOUT;
+
+            if (ioctl(_fd, GFX_IOCTL_ALLOC_BUFFER, &allocation) < 0) {
+                printf("compositor: buffer allocation failed\n");
+
+                return false;
+            }
+
+            _buffer_handles[index] = allocation.info.handle;
+            _mapping_size          = allocation.info.size;
+        }
+
+        scanout.buffer.handle = _buffer_handles[0];
 
         if (ioctl(_fd, GFX_IOCTL_CREATE_SCANOUT, &scanout) < 0) {
             printf("compositor: scanout failed\n");
@@ -89,18 +95,41 @@ namespace backend {
             return false;
         }
 
-        _buffer_handle = allocation.info.handle;
-        _mapping_size  = allocation.info.size;
-        _mapping =
+        _mappings[0] =
             mmap(nullptr, _mapping_size, PROT_READ | PROT_WRITE, MAP_SHARED, _fd, 0);
 
-        if (_mapping == MAP_FAILED) {
-            _mapping = nullptr;
+        if (_mappings[0] == MAP_FAILED) {
+            _mappings[0] = nullptr;
 
             printf("compositor: gfx mmap failed\n");
 
             return false;
         }
+
+        gfx_flip prime{};
+
+        prime.buffer.handle = _buffer_handles[1];
+        prime.flags         = GFX_FLIP_BLOCK;
+
+        if (ioctl(_fd, GFX_IOCTL_PAGE_FLIP, &prime) < 0) {
+            printf("compositor: gfx prime flip failed\n");
+
+            return false;
+        }
+
+        _mappings[1] =
+            mmap(nullptr, _mapping_size, PROT_READ | PROT_WRITE, MAP_SHARED, _fd, 0);
+
+        if (_mappings[1] == MAP_FAILED) {
+            _mappings[1] = nullptr;
+
+            printf("compositor: gfx mmap failed\n");
+
+            return false;
+        }
+
+        _front = 1;
+        _back  = 0;
 
         _mode = platform::display_mode{hardware.width, hardware.height, hardware.pitch,
                                        hardware.format};
@@ -113,7 +142,7 @@ namespace backend {
     }
 
     bool gfx_output::present(const platform::frame_view& frame) {
-        if (_mapping == nullptr || frame.pixels == nullptr || _pending)
+        if (_mappings[_back] == nullptr || frame.pixels == nullptr || _pending)
             return false;
 
         const uint32_t rows = frame.height < _mode.height ? frame.height : _mode.height;
@@ -123,15 +152,21 @@ namespace backend {
 
         for (uint32_t row = 0; row < rows; ++row) {
             const uint8_t* from = frame.pixels + static_cast<size_t>(row) * frame.stride;
-            uint8_t*       to =
-                static_cast<uint8_t*>(_mapping) + static_cast<size_t>(row) * _mode.pitch;
+            uint8_t*       to   = static_cast<uint8_t*>(_mappings[_back]) +
+                          static_cast<size_t>(row) * _mode.pitch;
 
             memcpy(to, from, bytes);
         }
 
+        if (msync(_mappings[_back], _mapping_size, MS_SYNC) != 0) {
+            printf("compositor: gfx msync failed\n");
+
+            return false;
+        }
+
         gfx_flip flip{};
 
-        flip.buffer.handle = _buffer_handle;
+        flip.buffer.handle = _buffer_handles[_back];
         flip.flags         = GFX_FLIP_EVENT;
 
         if (ioctl(_fd, GFX_IOCTL_PAGE_FLIP, &flip) < 0) {
@@ -194,35 +229,47 @@ namespace backend {
 
         gfx_event event{};
 
-        if (read(_fd, &event, sizeof event) == static_cast<long>(sizeof event))
+        if (read(_fd, &event, sizeof event) == static_cast<long>(sizeof event)) {
             _pending = false;
+
+            const uint32_t presented = _back;
+
+            _back  = _front;
+            _front = presented;
+        }
     }
 
     void gfx_output::stop() {
         // The plane may still be reading the mapping: finish the flip first.
         complete();
 
-        if (_mapping != nullptr)
-            munmap(_mapping, _mapping_size);
+        for (uint32_t index = 0; index < 2; ++index) {
+            if (_mappings[index] != nullptr)
+                munmap(_mappings[index], _mapping_size);
+
+            _mappings[index] = nullptr;
+        }
 
         if (_fd >= 0) {
             (void) ioctl(_fd, GFX_IOCTL_DESTROY_SCANOUT);
 
-            if (_buffer_handle != 0) {
-                gfx_handle handle{};
+            for (uint32_t index = 0; index < 2; ++index) {
+                if (_buffer_handles[index] != 0) {
+                    gfx_handle handle{};
 
-                handle.handle = _buffer_handle;
+                    handle.handle = _buffer_handles[index];
 
-                (void) ioctl(_fd, GFX_IOCTL_FREE_BUFFER, &handle);
+                    (void) ioctl(_fd, GFX_IOCTL_FREE_BUFFER, &handle);
+                }
+
+                _buffer_handles[index] = 0;
             }
 
             (void) ioctl(_fd, GFX_IOCTL_DROP_MASTER);
             close(_fd);
         }
 
-        _fd            = -1;
-        _buffer_handle = 0;
-        _mapping       = nullptr;
-        _mapping_size  = 0;
+        _fd           = -1;
+        _mapping_size = 0;
     }
 } // namespace backend

@@ -101,7 +101,7 @@ int main() {
                                    (char*) "--wsi",
                                    (char*) "wayland",
                                    (char*) "--c",
-                                   (char*) "10",
+                                   (char*) "30",
                                    (char*) "--suppress_popups",
                                    NULL};
 #elif defined(WAYLAND_WSI_CLIENT)

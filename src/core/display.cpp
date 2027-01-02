@@ -4162,6 +4162,10 @@ namespace {
             return 1;
         }
 
+        for (u32 offset = 0; offset < mode.pitch / 4 * mode.height; ++offset) {
+            state.canvas[offset] = 0x00202020;
+        }
+
         bool running = true;
 
         while (running) {

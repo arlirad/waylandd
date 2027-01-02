@@ -35,11 +35,13 @@ namespace backend {
         void stop() override;
 
         private:
-        int                    _fd            = -1;
-        platform::display_mode _mode          = {};
-        uint32_t               _buffer_handle = 0;
-        void*                  _mapping       = nullptr;
-        size_t                 _mapping_size  = 0;
-        bool                   _pending       = false;
+        int                    _fd                = -1;
+        platform::display_mode _mode              = {};
+        uint32_t               _buffer_handles[2] = {};
+        void*                  _mappings[2]       = {};
+        size_t                 _mapping_size      = 0;
+        uint32_t               _front             = 0;
+        uint32_t               _back              = 1;
+        bool                   _pending           = false;
     };
 } // namespace backend
