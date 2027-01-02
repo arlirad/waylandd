@@ -116,13 +116,17 @@ Set `WAYLAND_DIRECT=1` to exercise the fullscreen direct-scanout path: the
 WSI client reads the `wl_output` mode and creates a 640x480 dmabuf swapchain,
 the compositor imports each frame through `/dev/gfx` and logs
 `compositor: direct scanout 640x480`, and the client still verifies its own
-rendered pixels and frame callbacks across all present modes.
+rendered pixels and frame callbacks across all present modes.  The smoke also
+captures the QEMU screendump and verifies the green triangle center and black
+corner on the displayed scanout.
 
 Set `WAYLAND_VKCUBE=/path/to/vkcube` (for example the binary installed by the
 `vkcube` package) to run the upstream Vulkan Cube Wayland demo against the
 compositor.  It connects through `XDG_RUNTIME_DIR`, creates an
-`xdg_toplevel`, renders ten frames into a Mesa Venus dmabuf swapchain through
-the Vulkan Wayland WSI and exits with `VKCUBE_OK`.
+`xdg_toplevel`, renders thirty frames into a Mesa Venus dmabuf swapchain
+through the Vulkan Wayland WSI and exits with `VKCUBE_OK`.  The smoke captures
+the QEMU screendump while frames are displaying and verifies the desktop
+background, window background and rendered cube pixels.
 
 The `wayland` package includes the Astia `wayland-scanner`, and
 `wayland-protocols` ships pre-generated stable protocol headers and private

@@ -192,7 +192,8 @@ EOF
 "$grub_mkrescue" -o "$build/wayland.iso" "$stage" >/dev/null
 
 log=$build/qemu.log
-rm -f "$log" "$qmp"
+screenshot=$build/screenshot.ppm
+rm -f "$log" "$qmp" "$screenshot"
 set +e
 # CTest gives this test TIMEOUT 300; keep the script's own ceiling below it so
 # a real hang is reported by the script (status 124) instead of CTest killing it.
@@ -228,6 +229,37 @@ if [ "$real_input" -eq 1 ]; then
             key:a key:a key:a move:20:10 button:1 sleep:1 move:10:10 sleep:0.5 move:10:10 sleep:0.5 move:10:10 sleep:0.5 button:0
     else
         "$python" "$root/tests/qmp-input.py" "$qmp" key:a key:a key:a
+    fi
+fi
+screenshot_check=
+screenshot_marker=
+screenshot_count=0
+if [ -n "$vkcube" ]; then
+    screenshot_check=vkcube
+    screenshot_marker="compositor: presented"
+    screenshot_count=3
+elif [ "$direct" -eq 1 ]; then
+    screenshot_check=triangle
+    screenshot_marker="compositor: direct scanout 640x480"
+    screenshot_count=3
+fi
+if [ -n "$screenshot_check" ]; then
+    for _ in $(seq 1 600); do
+        count=$(grep -acF "$screenshot_marker" "$log" 2>/dev/null || true)
+        if [ "${count:-0}" -ge "$screenshot_count" ]; then
+            break
+        fi
+        kill -0 "$qemu_pid" 2>/dev/null || break
+        sleep 0.05
+    done
+    sleep 0.2
+    if ! "$python" "$root/tests/qmp-screendump.py" "$qmp" "$screenshot" \
+        "$screenshot_check"; then
+        kill "$qemu_pid" 2>/dev/null || true
+        wait "$qemu_pid" 2>/dev/null || true
+        rm -f "$qmp"
+        echo "wayland smoke: screenshot verification failed" >&2
+        exit 1
     fi
 fi
 wait "$qemu_pid"
