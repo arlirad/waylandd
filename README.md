@@ -118,6 +118,12 @@ the compositor imports each frame through `/dev/gfx` and logs
 `compositor: direct scanout 640x480`, and the client still verifies its own
 rendered pixels and frame callbacks across all present modes.
 
+Set `WAYLAND_VKCUBE=/path/to/vkcube` (for example the binary installed by the
+`vkcube` package) to run the upstream Vulkan Cube Wayland demo against the
+compositor.  It connects through `XDG_RUNTIME_DIR`, creates an
+`xdg_toplevel`, renders ten frames into a Mesa Venus dmabuf swapchain through
+the Vulkan Wayland WSI and exits with `VKCUBE_OK`.
+
 The `wayland` package includes the Astia `wayland-scanner`, and
 `wayland-protocols` ships pre-generated stable protocol headers and private
 code alongside the XML definitions, so clients can build without running the

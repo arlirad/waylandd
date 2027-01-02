@@ -22,6 +22,7 @@ builtins=$resource/lib/linux/libclang_rt.builtins-x86_64.a
 vulkan=${WAYLAND_VULKAN:-0}
 wsi=${WAYLAND_WSI:-0}
 direct=${WAYLAND_DIRECT:-0}
+vkcube=${WAYLAND_VKCUBE:-}
 linuxdrm_km=${ASTIA_LINUXDRM_KM:-}
 qemu_display=${WAYLAND_QEMU_DISPLAY:-none}
 qemu_vga=${WAYLAND_QEMU_VGA:--vga virtio}
@@ -42,11 +43,12 @@ else
         real_input=1
     fi
 fi
-if [ "$vulkan" -eq 1 ] || [ "$direct" -eq 1 ]; then
+if [ "$vulkan" -eq 1 ] || [ "$direct" -eq 1 ] || [ -n "$vkcube" ]; then
     real_input=0
     mouse_input=0
 fi
-if [ "$vulkan" -eq 1 ] || [ "$wsi" -eq 1 ] || [ "$direct" -eq 1 ]; then
+if [ "$vulkan" -eq 1 ] || [ "$wsi" -eq 1 ] || [ "$direct" -eq 1 ] ||
+    [ -n "$vkcube" ]; then
     qemu_display=${WAYLAND_QEMU_DISPLAY:-egl-headless}
     qemu_vga=${WAYLAND_QEMU_VGA:--device virtio-vga-gl,blob=on,venus=on,hostmem=64M}
 fi
@@ -61,7 +63,13 @@ for required in "$kernel" "$base" "$sysroot/lib/libastia_libc.a" "$crt0" "$built
     }
 done
 
-if [ "$vulkan" -eq 1 ] || [ "$wsi" -eq 1 ] || [ "$direct" -eq 1 ]; then
+if [ -n "$vkcube" ] && [ ! -x "$vkcube" ]; then
+    echo "wayland vkcube binary missing: $vkcube" >&2
+    exit 1
+fi
+
+if [ "$vulkan" -eq 1 ] || [ "$wsi" -eq 1 ] || [ "$direct" -eq 1 ] ||
+    [ -n "$vkcube" ]; then
     for required in \
         "$sysroot/lib/libvulkan.so" \
         "$sysroot/lib/libvulkan.so.1" \
@@ -107,7 +115,9 @@ ASTIA_SYSROOT="$sysroot" ASTIA_CRT0="$crt0" WAYLAND_BUILD="$build/output" \
 common="--target=$target -ffreestanding -fno-builtin -fno-pic -fno-pie \
     -fno-stack-protector -fno-asynchronous-unwind-tables -mno-red-zone"
 runner_flags=
-if [ "$wsi" -eq 1 ]; then
+if [ -n "$vkcube" ]; then
+    runner_flags="-DWAYLAND_VKCUBE_CLIENT=1"
+elif [ "$wsi" -eq 1 ]; then
     runner_flags="-DWAYLAND_WSI_CLIENT=1"
     if [ "$mouse_input" -eq 1 ]; then
         runner_flags="$runner_flags -DWAYLAND_WSI_RESIZE=1"
@@ -138,8 +148,12 @@ if [ "$real_input" -eq 1 ]; then
     cp "$ps2_module" "$build/root/mod/"
 fi
 cp "$build/output/bin/"* "$build/root/bin/"
+if [ -n "$vkcube" ]; then
+    cp "$vkcube" "$build/root/bin/vkcube"
+fi
 cp "$build/runner" "$build/root/sbin/init"
-if [ "$vulkan" -eq 1 ] || [ "$wsi" -eq 1 ] || [ "$direct" -eq 1 ]; then
+if [ "$vulkan" -eq 1 ] || [ "$wsi" -eq 1 ] || [ "$direct" -eq 1 ] ||
+    [ -n "$vkcube" ]; then
     cp "$linuxdrm_km" "$build/root/mod/linuxdrm.km"
     mkdir -p "$build/root/etc/vulkan/icd.d"
     cp "$sysroot/lib/libc.so" "$build/root/lib/libc.so"
@@ -246,7 +260,17 @@ if [ "$vulkan" -eq 1 ] && ! grep -qF "VULKAN_FRAME_OK" "$log"; then
     exit 1
 fi
 
-if [ "$wsi" -eq 0 ] && [ "$direct" -eq 0 ]; then
+if [ -n "$vkcube" ]; then
+    for pattern in "VKCUBE_OK" "compositor: fifo surface" \
+        "compositor: dmabuf imported 500x500" "compositor: presented 640x480"; do
+        if ! grep -qF "$pattern" "$log"; then
+            echo "wayland smoke: missing vkcube output: $pattern" >&2
+            exit 1
+        fi
+    done
+fi
+
+if [ "$wsi" -eq 0 ] && [ "$direct" -eq 0 ] && [ -z "$vkcube" ]; then
     for pattern in "XDG_V5_OK" "POPUP_REPOSITION_OK" "POPUP_OK" "SUBSURFACE_OK" \
         "VIEWPORTER_OK" "compositor: popup 32x32 at 30,29" \
         "compositor: viewport 24x24 surface 18" \
