@@ -194,7 +194,7 @@ namespace {
 
     struct viewport {
         u32      id;
-        surface* surface;
+        surface* owner;
     };
 
     struct xdg_surface {
@@ -2776,7 +2776,7 @@ namespace {
                 state.cursor = nullptr;
 
             if (target.view != nullptr)
-                target.view->surface = nullptr;
+                target.view->owner = nullptr;
 
             damage_surface(target);
 
@@ -3481,7 +3481,7 @@ namespace {
                 continue;
 
             item.id                 = id;
-            item.surface            = &target;
+            item.owner              = &target;
             target.view             = &item;
             target.pending_viewport = ::core::render::viewport{};
 
@@ -3502,9 +3502,9 @@ namespace {
         viewport& target = *static_cast<viewport*>(entry.data);
 
         if (opcode == 0) {
-            if (target.surface != nullptr && target.surface->view == &target) {
-                target.surface->view             = nullptr;
-                target.surface->pending_viewport = ::core::render::viewport{};
+            if (target.owner != nullptr && target.owner->view == &target) {
+                target.owner->view             = nullptr;
+                target.owner->pending_viewport = ::core::render::viewport{};
             }
 
             destroy_object(peer, entry.id);
@@ -3514,10 +3514,10 @@ namespace {
             return;
         }
 
-        if (target.surface == nullptr)
+        if (target.owner == nullptr)
             return;
 
-        surface& item = *target.surface;
+        surface& item = *target.owner;
 
         if (opcode == 1) {
             const i32 x      = arguments.get_i32();
