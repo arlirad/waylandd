@@ -32,6 +32,7 @@ static void list_dev() {
 
 static char* const environment[] = {
     (char*) "PATH=/bin",
+    (char*) "XDG_RUNTIME_DIR=/tmp",
     (char*) "VK_DRIVER_FILES=/etc/vulkan/icd.d/virtio_icd.x86_64.json",
     NULL,
 };
@@ -94,7 +95,16 @@ int main() {
 
     const int client = fork();
     if (client == 0) {
-#if defined(WAYLAND_WSI_CLIENT)
+#if defined(WAYLAND_VKCUBE_CLIENT)
+        const char* executable  = "/bin/vkcube";
+        char*       arguments[] = {(char*) "vkcube",
+                                   (char*) "--wsi",
+                                   (char*) "wayland",
+                                   (char*) "--c",
+                                   (char*) "10",
+                                   (char*) "--suppress_popups",
+                                   NULL};
+#elif defined(WAYLAND_WSI_CLIENT)
         const char* executable = "/bin/wayland-wsi-client";
 #if defined(WAYLAND_WSI_DIRECT)
         char* arguments[] = {(char*) "wayland-wsi-client", (char*) socket_path,
@@ -141,6 +151,9 @@ int main() {
         return 1;
     }
 
+#ifdef WAYLAND_VKCUBE_CLIENT
+    printf("VKCUBE_OK\n");
+#endif
     printf("WAYLAND_OK\n");
 
     return 0;
