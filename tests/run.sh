@@ -248,7 +248,8 @@ fi
 
 if [ "$wsi" -eq 0 ] && [ "$direct" -eq 0 ]; then
     for pattern in "XDG_V5_OK" "POPUP_REPOSITION_OK" "POPUP_OK" "SUBSURFACE_OK" \
-        "compositor: popup 32x32 at 30,29" \
+        "VIEWPORTER_OK" "compositor: popup 32x32 at 30,29" \
+        "compositor: viewport 24x24 surface 18" \
         "compositor: subsurface 32x32 at 4,4"; do
         if ! grep -qF "$pattern" "$log"; then
             echo "wayland smoke: missing popup/subsurface output: $pattern" >&2

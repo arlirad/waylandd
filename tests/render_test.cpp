@@ -70,6 +70,70 @@ int main() {
 
     check(xrgb == 0x00405060, "xrgb ignores alpha");
 
+    core::render::viewport viewport{};
+
+    viewport.source_set    = true;
+    viewport.source_x      = 8 << 8;
+    viewport.source_y      = 4 << 8;
+    viewport.source_width  = 16 << 8;
+    viewport.source_height = 8 << 8;
+
+    const extent crop = core::render::viewport_extent(64, 32, 0, 1, viewport);
+
+    check(crop.width == 16 && crop.height == 8, "viewport crop extent");
+
+    uint32_t vsx = 0;
+    uint32_t vsy = 0;
+
+    check(core::render::viewport_destination_to_source(0, 0, 64, 32, 0, 1, viewport, vsx,
+                                                       vsy) &&
+              vsx == 8 && vsy == 4,
+          "viewport crop origin sample");
+    check(core::render::viewport_destination_to_source(15, 7, 64, 32, 0, 1, viewport, vsx,
+                                                       vsy) &&
+              vsx == 23 && vsy == 11,
+          "viewport crop end sample");
+
+    viewport.destination_set    = true;
+    viewport.destination_width  = 32;
+    viewport.destination_height = 16;
+
+    const extent scaled_viewport = core::render::viewport_extent(64, 32, 0, 1, viewport);
+
+    check(scaled_viewport.width == 32 && scaled_viewport.height == 16,
+          "viewport scale extent");
+    check(core::render::viewport_destination_to_source(31, 15, 64, 32, 0, 1, viewport,
+                                                       vsx, vsy) &&
+              vsx == 23 && vsy == 11,
+          "viewport scaled end sample");
+
+    core::render::viewport destination_only{};
+
+    destination_only.destination_set    = true;
+    destination_only.destination_width  = 20;
+    destination_only.destination_height = 10;
+
+    const extent dest_extent =
+        core::render::viewport_extent(64, 32, 0, 1, destination_only);
+
+    check(dest_extent.width == 20 && dest_extent.height == 10,
+          "viewport destination-only extent");
+    check(core::render::viewport_destination_to_source(19, 9, 64, 32, 0, 1,
+                                                       destination_only, vsx, vsy) &&
+              vsx == 60 && vsy == 28,
+          "viewport destination-only sample");
+
+    core::render::viewport scaled_buffer{};
+
+    scaled_buffer.destination_set    = true;
+    scaled_buffer.destination_width  = 16;
+    scaled_buffer.destination_height = 8;
+
+    check(core::render::viewport_destination_to_source(1, 0, 64, 32, 0, 2, scaled_buffer,
+                                                       vsx, vsy) &&
+              vsx == 4 && vsy == 0,
+          "viewport buffer scale sample");
+
     if (failures != 0) {
         printf("render_test: %d failure(s)\n", failures);
 
